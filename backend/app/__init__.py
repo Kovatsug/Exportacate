@@ -5,8 +5,9 @@ from flask_sqlalchemy import SQLAlchemy
 import os
 
 from .config import config
+from .models.base import Base
 
-db = SQLAlchemy()
+db = SQLAlchemy(model_class=Base)
 migrate = Migrate()
 
 
@@ -39,4 +40,3 @@ def create_app(config_name=None):
         return {"status": "ok", "service": "exportacate-api"}
 
     return app
-

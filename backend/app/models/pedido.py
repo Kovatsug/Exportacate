@@ -1,0 +1,116 @@
+"""Pedido model."""
+
+import uuid
+from datetime import date
+from typing import Annotated
+
+from sqlalchemy import String, ForeignKey, Numeric, Date, Enum, Index
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .base import Base, TimestampMixin
+from .associations import embarque_pedido
+
+
+class Pedido(Base, TimestampMixin):
+    """Pedido de compra feito por um cliente importador.
+
+    Um pedido pertence a um cliente importador.
+    Um pedido pode ser atendido por vários embarques (N:N).
+    Um pedido possui um pagamento (1:1).
+
+    Atributos:
+        id: Identificador único (UUID).
+        quantidade_solicitada_kg: Quantidade solicitada em kg.
+        preco_acordado_por_kg: Preço acordado por kg (USD).
+        prazo_entrega: Data limite para entrega.
+        cliente_id: FK para ClienteImportador.
+        cliente: Relacionamento N:1 com ClienteImportador.
+        embarques: Relacionamento N:N com Embarque via tabela associativa.
+        pagamento: Relacionamento 1:1 com Pagamento.
+    """
+
+    __tablename__ = "pedido"
+
+    id: Mapped[
+        Annotated[
+            str,
+            mapped_column(
+                String(36),
+                primary_key=True,
+                default=lambda: str(uuid.uuid4()),
+            ),
+        ]
+    ]
+
+    quantidade_solicitada_kg: Mapped[
+        Annotated[
+            float,
+            mapped_column(
+                Numeric(12, 2),
+                nullable=False,
+            ),
+        ]
+    ]
+
+    preco_acordado_por_kg: Mapped[
+        Annotated[
+            float,
+            mapped_column(
+                Numeric(10, 4),
+                nullable=False,
+                comment="Preço em USD por kg",
+            ),
+        ]
+    ]
+
+    prazo_entrega: Mapped[
+        Annotated[
+            date,
+            mapped_column(
+                Date,
+                nullable=False,
+                index=True,
+            ),
+        ]
+    ]
+
+    cliente_id: Mapped[
+        Annotated[
+            str,
+            mapped_column(
+                String(36),
+                ForeignKey("cliente_importador.id", ondelete="RESTRICT"),
+                nullable=False,
+                index=True,
+            ),
+        ]
+    ]
+
+    # Relacionamentos
+    cliente: Mapped["ClienteImportador"] = relationship(
+        "ClienteImportador",
+        back_populates="pedidos",
+    )
+
+    # N:N com Embarque via tabela associativa
+    embarques: Mapped[list["Embarque"]] = relationship(
+        "Embarque",
+        secondary=embarque_pedido,
+        back_populates="pedidos",
+        lazy="dynamic",
+    )
+
+    # 1:1 com Pagamento
+    pagamento: Mapped["Pagamento | None"] = relationship(
+        "Pagamento",
+        back_populates="pedido",
+        uselist=False,
+        lazy="joined",
+    )
+
+    __table_args__ = (Index("ix_pedido_cliente_prazo", "cliente_id", "prazo_entrega"),)
+
+    def __repr__(self) -> str:
+        return (
+            f"<Pedido {self.id} - Cliente: {self.cliente_id} - {self.quantidade_solicitada_kg}kg>"
+        )
