@@ -68,9 +68,11 @@ cp .env.example .env
 # ativar o ambiente virtual do Poetry
 poetry shell
 
-# criar/popular o banco (usa SQLite local por padrão)
+# criar o banco (usa SQLite local por padrão)
 flask db upgrade
-# python app/seed.py  # será implementado futuramente
+
+# (opcional) popular o banco com o cenário de demonstração
+poetry run python -m app.seed
 
 # iniciar o servidor
 python run.py
@@ -80,6 +82,60 @@ python run.py
 > **Nota:** O Poetry gerencia o ambiente virtual automaticamente. Use `poetry shell` para ativá-lo ou prefixe comandos com `poetry run` (ex.: `poetry run flask db upgrade`).
 
 A API sobe por padrão em `http://localhost:5000`.
+
+### Seed de demonstração
+
+O script [`backend/app/seed.py`](backend/app/seed.py) popula o banco com um
+cenário fictício e coerente de exportação de abacates: 2 fazendas, 3 pomares
+(Hass, Fortuna e Breda), 4 funcionários, 5 lotes de colheita, 6 inspeções de
+qualidade (aprovadas e reprovadas), 4 clientes importadores, 3 pedidos,
+2 embarques, 4 embalagens, 6 documentos de exportação, 3 pagamentos (pagos e
+pendentes) e os registros das tabelas associativas.
+
+```bash
+cd backend
+
+# aplica as migrations (obrigatório antes do seed)
+poetry run flask db upgrade
+
+# popula o banco com o cenário de demonstração
+poetry run python -m app.seed
+
+# equivalente, sem pedir confirmação (banco local, útil em CI)
+poetry run python -m app.seed --yes
+
+# banco externo: exige uma autorização explícita e separada
+poetry run python -m app.seed --allow-external --yes
+```
+
+Características do seed:
+
+- **Idempotente e conflict-aware**: cada registro é procurado por chave natural
+  antes de ser criado. Se o registro preexistente divergir do cenário, ou se a
+  chave for ambígua, a execução é interrompida sem reutilizar o registro.
+- **Não destrutivo**: não apaga, trunca ou recria tabelas e não altera
+  migrations. Apenas faz `INSERT`.
+- **Transacional**: `seed_data(session)` exige uma sessão limpa e assume a
+  própria transação; todas as inserções são confirmadas juntas e, em caso de
+  erro, tudo é revertido (`rollback`).
+- **Explicitamente**: o seed **não** roda durante a inicialização do servidor.
+- Ao final, exibe um resumo com a quantidade de registros criados e de
+  registros que já existiam:
+
+```text
+Entidade                     Criados   Existentes
+--------------------------------------------------
+Fazenda                            2            0
+Pomar                              3            0
+...
+TOTAL                             51            0
+```
+
+> **Atenção:** o seed usa a URL configurada em `DATABASE_URL` (ou o SQLite
+> local, por padrão). Ao apontar para um banco externo (Supabase, produção),
+> o script exibe a URI com a senha oculta e exige `--allow-external`. Em
+> execução não interativa, use `--allow-external --yes`; `--yes` sozinho nunca
+> autoriza a gravação em banco externo.
 
 ### Frontend
 
