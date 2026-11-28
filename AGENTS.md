@@ -30,7 +30,8 @@ flask db upgrade            # runs migrations (Alembic)
 python run.py               # runs on http://localhost:5000
 ```
 - Uses SQLite by default (`instance/exportacate.db`), no PostgreSQL needed locally
-- Seed script (`app/seed.py`) not yet implemented (see README)
+- Seed script (`app/seed.py`) implemented: `poetry run python -m app.seed`
+  (idempotent, transactional, never destructive, never runs at server startup)
 
 ### Frontend
 ```bash

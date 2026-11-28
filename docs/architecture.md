@@ -98,3 +98,14 @@ O banco é populado com um script de *seed* (`backend/app/seed.py`) contendo
 dados coerentes: fazendas e pomares fictícios, lotes de colheita, inspeções,
 embarques, clientes importadores (ex.: EUA, Países Baixos, Espanha), pedidos
 e pagamentos, para permitir a demonstração completa do fluxo do sistema.
+
+O seed é executado manualmente (nunca na inicialização do servidor), é
+idempotente (não duplica registros quando executado novamente), roda em uma
+única transação com *rollback* em caso de erro e não executa nenhuma operação
+destrutiva:
+
+```bash
+cd backend
+poetry run flask db upgrade        # migrations (obrigatório antes do seed)
+poetry run python -m app.seed      # popula o cenário de demonstração
+```

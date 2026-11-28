@@ -1,9 +1,14 @@
 [build-system]
-requires = ["poetry-core"]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.poetry]
-package-mode = false
+# O nome da distribuicao ("exportacate-backend") e o nome do pacote Python
+# ("app") sao coisas diferentes: o codigo da aplicacao vive em backend/app/.
+# Sem a declaracao abaixo o Poetry procura uma pasta chamada
+# "exportacate-backend" e falha com "No file/folder found for package".
+package-mode = true
+packages = [{ include = "app" }]
 
 [project]
 name = "exportacate-backend"
@@ -11,7 +16,7 @@ version = "0.1.0"
 description = "Backend API for Exportacate - Avocado export management system"
 readme = "README.md"
 authors = [{name = "Exportacate Team"}]
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.11,<3.14"
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -55,12 +60,6 @@ ruff = ">=0.5.0,<1.0.0"
 mypy = ">=1.10.0,<2.0.0"
 flake8 = ">=7.0.0,<8.0.0"
 isort = ">=5.13.0,<6.0.0"
-
-[tool.poetry.scripts]
-# With package-mode = false, scripts are not installed as entry points.
-# Use `poetry run python run.py` or `poetry run flask` directly.
-# Seed will be implemented later: `poetry run python -m app.seed`
-flask = "flask:main"
 
 [tool.black]
 line-length = 100
