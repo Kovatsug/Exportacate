@@ -2,13 +2,19 @@
 
 import uuid
 from datetime import date
-from typing import Annotated
+from decimal import Decimal
+from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import String, ForeignKey, Numeric, Date, Enum, Index
+from sqlalchemy import CheckConstraint, Date, ForeignKey, Index, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from .base import Base, TimestampMixin
 from .associations import embarque_pedido
+from .base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from .cliente_importador import ClienteImportador
+    from .embarque import Embarque
+    from .pagamento import Pagamento
 
 
 class Pedido(Base, TimestampMixin):
@@ -44,7 +50,7 @@ class Pedido(Base, TimestampMixin):
 
     quantidade_solicitada_kg: Mapped[
         Annotated[
-            float,
+            Decimal,
             mapped_column(
                 Numeric(12, 2),
                 nullable=False,
@@ -54,7 +60,7 @@ class Pedido(Base, TimestampMixin):
 
     preco_acordado_por_kg: Mapped[
         Annotated[
-            float,
+            Decimal,
             mapped_column(
                 Numeric(10, 4),
                 nullable=False,
@@ -108,7 +114,17 @@ class Pedido(Base, TimestampMixin):
         lazy="joined",
     )
 
-    __table_args__ = (Index("ix_pedido_cliente_prazo", "cliente_id", "prazo_entrega"),)
+    __table_args__ = (
+        CheckConstraint(
+            "quantidade_solicitada_kg > 0",
+            name="ck_pedido_quantidade_solicitada_kg_positivo",
+        ),
+        CheckConstraint(
+            "preco_acordado_por_kg > 0",
+            name="ck_pedido_preco_acordado_por_kg_positivo",
+        ),
+        Index("ix_pedido_cliente_prazo", "cliente_id", "prazo_entrega"),
+    )
 
     def __repr__(self) -> str:
         return (

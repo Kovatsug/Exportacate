@@ -1,11 +1,26 @@
+"""Configuracoes da aplicacao.
+
+Os valores que dependem do ambiente (segredo, banco, CORS e `SQLALCHEMY_ECHO`)
+sao resolvidos no momento de `create_app()`, e nao no import do modulo. Assim:
+
+- mudancas no `.env`/nas variaveis de ambiente depois do import ainda valem;
+- a validacao de producao sempre checa os valores efetivamente usados;
+- `create_app("nome_invalido")` falha com uma mensagem explicita.
+"""
+
 import os
 import warnings
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
-# Load .env file if present (for local development)
+# Load .env file if present (for local development). As variaveis ja presentes
+# no ambiente do shell tem precedencia (o `load_dotenv` nao sobrescreve).
 load_dotenv()
+
+SECRET_KEY_PADRAO = "dev-secret-key-change-in-production"
 
 
 def _resolve_database_uri() -> str:
@@ -41,34 +56,45 @@ def _resolve_cors_origins() -> list[str]:
     return ["http://localhost:3000", "http://127.0.0.1:3000"]
 
 
-class Config:
-    """Base configuration. Values are resolved at class definition time for simplicity,
-    but SECRET_KEY validation for production is deferred to create_app()."""
+def _resolve_sql_echo() -> bool:
+    """`SQLALCHEMY_ECHO` liga o log de queries (desligado por padrao)."""
+    return os.environ.get("SQLALCHEMY_ECHO", "false").lower() == "true"
 
-    # SECRET_KEY: set a placeholder; real validation happens in create_app()
-    SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-key-change-in-production")
-    SQLALCHEMY_DATABASE_URI = _resolve_database_uri()
+
+class Config:
+    """Base configuration.
+
+    Os valores abaixo sao apenas padroes: o ambiente e resolvido em
+    `resolve_runtime_values()` no momento de criar a aplicacao.
+    """
+
+    # Indica que a configuracao e de producao (validacoes mais estritas).
+    PRODUCTION = False
+    SECRET_KEY = SECRET_KEY_PADRAO
+    SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    SQLALCHEMY_ECHO = os.environ.get("SQLALCHEMY_ECHO", "false").lower() == "true"
-    CORS_ORIGINS = _resolve_cors_origins()
+    SQLALCHEMY_ECHO = False
+    CORS_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     @classmethod
-    def validate_production(cls) -> None:
-        """Validate production-specific settings. Call from create_app()."""
-        if os.environ.get("FLASK_ENV") == "production":
-            # Check the resolved SECRET_KEY (from .env or environment)
-            secret_key = cls.SECRET_KEY
-            if not secret_key or secret_key == "dev-secret-key-change-in-production":
-                raise RuntimeError(
-                    "SECRET_KEY must be set in production environment. "
-                    "Generate a secure key with: python -c 'import secrets; print(secrets.token_hex(32))'"
-                )
-            if cls.SQLALCHEMY_DATABASE_URI.startswith("sqlite"):
-                warnings.warn(
-                    "Using SQLite in production is not recommended. Set DATABASE_URL to PostgreSQL.",
-                    UserWarning,
-                    stacklevel=2,
-                )
+    def validate_production(cls, config: Mapping[str, Any]) -> None:
+        """Valida as exigencias de producao (apenas para a config de producao)."""
+        if not cls.PRODUCTION:
+            return
+        # Check the resolved SECRET_KEY (from .env or environment)
+        secret_key = config.get("SECRET_KEY") or ""
+        if not secret_key or secret_key == SECRET_KEY_PADRAO:
+            raise RuntimeError(
+                "SECRET_KEY must be set in production environment. "
+                "Generate a secure key with: python -c 'import secrets; print(secrets.token_hex(32))'"
+            )
+        database_uri = str(config.get("SQLALCHEMY_DATABASE_URI") or "")
+        if database_uri.startswith("sqlite"):
+            warnings.warn(
+                "Using SQLite in production is not recommended. Set DATABASE_URL to PostgreSQL.",
+                UserWarning,
+                stacklevel=2,
+            )
 
 
 class DevelopmentConfig(Config):
@@ -77,6 +103,7 @@ class DevelopmentConfig(Config):
 
 class ProductionConfig(Config):
     DEBUG = False
+    PRODUCTION = True
 
 
 class TestingConfig(Config):
@@ -92,3 +119,20 @@ config = {
     "testing": TestingConfig,
     "default": DevelopmentConfig,
 }
+
+
+def resolve_runtime_values(config_class: type[Config]) -> dict[str, Any]:
+    """Valores dependentes do ambiente, resolvidos na criacao da aplicacao.
+
+    A configuracao de teste nunca le o ambiente: o banco em memoria e o
+    placeholder `test-secret-key` sao usados para que a suite nunca toque em
+    um banco real.
+    """
+    if config_class is TestingConfig:
+        return {}
+    return {
+        "SECRET_KEY": os.environ.get("SECRET_KEY") or config_class.SECRET_KEY,
+        "SQLALCHEMY_DATABASE_URI": _resolve_database_uri(),
+        "SQLALCHEMY_ECHO": _resolve_sql_echo(),
+        "CORS_ORIGINS": _resolve_cors_origins(),
+    }

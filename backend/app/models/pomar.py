@@ -1,12 +1,17 @@
 """Pomar model."""
 
 import uuid
-from typing import Annotated
+from decimal import Decimal
+from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import String, ForeignKey, Numeric
+from sqlalchemy import CheckConstraint, ForeignKey, Index, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from .fazenda import Fazenda
+    from .lote_colheita import LoteColheita
 
 
 class Pomar(Base, TimestampMixin):
@@ -46,7 +51,7 @@ class Pomar(Base, TimestampMixin):
 
     area_hectares: Mapped[
         Annotated[
-            float,
+            Decimal,
             mapped_column(
                 Numeric(10, 2),
                 nullable=False,
@@ -76,6 +81,14 @@ class Pomar(Base, TimestampMixin):
         "LoteColheita",
         back_populates="pomar",
         lazy="dynamic",
+    )
+
+    # Restricoes de negocio: um pomar por variedade dentro da fazenda e area
+    # estritamente positiva (a API tambem valida antes de gravar).
+    __table_args__ = (
+        CheckConstraint("area_hectares > 0", name="ck_pomar_area_hectares_positivo"),
+        UniqueConstraint("fazenda_id", "variedade", name="uq_pomar_fazenda_variedad"),
+        Index("ix_pomar_variedad", "variedade"),
     )
 
     def __repr__(self) -> str:

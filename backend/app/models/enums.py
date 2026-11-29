@@ -3,14 +3,14 @@
 import enum
 
 
-class ResultadoInspecao(str, enum.Enum):
+class ResultadoInspecao(enum.StrEnum):
     """Resultado da inspeção de qualidade."""
 
     APROVADO = "APROVADO"
     REPROVADO = "REPROVADO"
 
 
-class StatusEmbarque(str, enum.Enum):
+class StatusEmbarque(enum.StrEnum):
     """Status do embarque de exportação."""
 
     PREPARACAO = "PREPARACAO"
@@ -19,7 +19,7 @@ class StatusEmbarque(str, enum.Enum):
     CANCELADO = "CANCELADO"
 
 
-class StatusPagamento(str, enum.Enum):
+class StatusPagamento(enum.StrEnum):
     """Status do pagamento."""
 
     PENDENTE = "PENDENTE"
@@ -27,7 +27,7 @@ class StatusPagamento(str, enum.Enum):
     ATRASADO = "ATRASADO"
 
 
-class CargoFuncionario(str, enum.Enum):
+class CargoFuncionario(enum.StrEnum):
     """Cargo do funcionário na empresa."""
 
     INSPECTOR = "INSPECTOR"
@@ -35,14 +35,14 @@ class CargoFuncionario(str, enum.Enum):
     OUTRO = "OUTRO"
 
 
-class TipoEmbalagem(str, enum.Enum):
+class TipoEmbalagem(enum.StrEnum):
     """Tipo de embalagem."""
 
     CAIXA = "CAIXA"
     PALETE = "PALETE"
 
 
-class TipoDocumentoExportacao(str, enum.Enum):
+class TipoDocumentoExportacao(enum.StrEnum):
     """Tipo de documento de exportação."""
 
     CERTIFICADO_FITOSSANITARIO = "CERTIFICADO_FITOSSANITARIO"

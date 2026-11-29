@@ -2,14 +2,20 @@
 
 import uuid
 from datetime import date
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import String, ForeignKey, Numeric, Date, Enum, Text, Index
+from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from .associations import embarque_pedido
 from .base import Base, TimestampMixin
 from .enums import StatusEmbarque
-from .associations import embarque_pedido
+
+if TYPE_CHECKING:
+    from .documento_exportacao import DocumentoExportacao
+    from .embalagem import Embalagem
+    from .funcionario import Funcionario
+    from .pedido import Pedido
 
 
 class Embarque(Base, TimestampMixin):
@@ -150,6 +156,10 @@ class Embarque(Base, TimestampMixin):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "status IN ('PREPARACAO', 'EM_TRANSITO', 'ENTREGUE', 'CANCELADO')",
+            name="ck_embarque_status_enum",
+        ),
         Index("ix_embarque_status_data", "status", "data_saida"),
         Index("ix_embarque_responsavel_data", "responsavel_id", "data_saida"),
     )
