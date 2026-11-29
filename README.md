@@ -24,9 +24,11 @@ Trabalho da disciplina de Desenvolvimento Web (AV6) — IFC.
 
 ## Stack
 
-- **Backend**: Python 3.11+, Flask, SQLAlchemy, PostgreSQL (produção) / SQLite (desenvolvimento), gerenciado com Poetry
+- **Backend**: Python 3.11+, Flask, SQLAlchemy, PostgreSQL (Supabase) / SQLite (desenvolvimento), gerenciado com Poetry
 - **Frontend**: React, Next.js 14, Tailwind CSS
-- **Hospedagem**: Vercel (frontend) + Render/Railway/similar (backend)
+- **Banco de dados em produção**: Supabase (PostgreSQL)
+- **Hospedagem**: Vercel (frontend) + Render (backend)
+- **Servidor WSGI**: Gunicorn (produção)
 
 ## Funcionalidades
 
@@ -198,11 +200,14 @@ npm run build
 ## Deploy
 
 ### Backend (Produção)
-- Configure `FLASK_ENV=production`
-- Defina `SECRET_KEY` forte no ambiente
-- Configure `DATABASE_URL` para PostgreSQL (ex.: Render, Railway, Neon, Supabase)
-- Configure `FRONTEND_URL` para o domínio do frontend Vercel
-- O `poetry.lock` deve ser versionado para builds reprodutíveis
+
+- Hospedado no Render.
+- Servidor WSGI executado com Gunicorn.
+- Configure `SECRET_KEY` forte nas variáveis de ambiente.
+- Configure `DATABASE_URL` para o PostgreSQL do Supabase.
+- Configure `FRONTEND_URL` com a origem do frontend hospedado na Vercel.
+- Configure `FLASK_ENV=production`, conforme a configuração da aplicação.
+- O `poetry.lock` deve ser versionado para builds reprodutíveis.
 
 ### Frontend (Produção)
 - Deploy automático via Vercel a partir da branch `main`
@@ -211,7 +216,8 @@ npm run build
 ## Links do projeto
 
 - **Repositório**: https://github.com/Kovatsug/Exportacate
-- **Sistema hospedado**: _preencher URL_
+- **Sistema hospedado**: https://exportacate.vercel.app
+- **API Backend**: https://exportacate.onrender.com
 
 ## Prints de execução local
 
