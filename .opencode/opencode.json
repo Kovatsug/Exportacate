@@ -1,0 +1,25 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "shell", "resource": "git push *", "effect": "deny" },
+    { "action": "shell", "resource": "git push", "effect": "deny" },
+    { "action": "shell", "resource": "git reset --hard *", "effect": "deny" },
+    { "action": "shell", "resource": "git clean *", "effect": "deny" },
+    { "action": "read", "resource": "*.env", "effect": "deny" }
+  ],
+  "agents": {
+    "build": {
+      "description": "Tech Lead e orquestrador do Exportacate",
+      "permissions": [
+        { "action": "subagent", "resource": "backend-developer", "effect": "allow" },
+        { "action": "subagent", "resource": "frontend-developer", "effect": "allow" },
+        { "action": "subagent", "resource": "database-architect", "effect": "allow" },
+        { "action": "subagent", "resource": "qa-engineer", "effect": "allow" },
+        { "action": "subagent", "resource": "code-reviewer", "effect": "allow" },
+        { "action": "subagent", "resource": "project-explorer", "effect": "allow" },
+        { "action": "subagent", "resource": "explore", "effect": "allow" },
+        { "action": "subagent", "resource": "general", "effect": "allow" }
+      ]
+    }
+  }
+}
