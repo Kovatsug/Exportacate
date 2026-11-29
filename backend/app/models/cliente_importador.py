@@ -1,12 +1,15 @@
 """ClienteImportador model."""
 
 import uuid
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import String, Index
+from sqlalchemy import Index, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from .pedido import Pedido
 
 
 class ClienteImportador(Base, TimestampMixin):

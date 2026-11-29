@@ -2,13 +2,17 @@
 
 import uuid
 from datetime import date
-from typing import Annotated
+from decimal import Decimal
+from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import String, ForeignKey, Numeric, Date, Enum, Index
+from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Index, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
 from .enums import StatusPagamento
+
+if TYPE_CHECKING:
+    from .pedido import Pedido
 
 
 class Pagamento(Base, TimestampMixin):
@@ -43,7 +47,7 @@ class Pagamento(Base, TimestampMixin):
 
     valor: Mapped[
         Annotated[
-            float,
+            Decimal,
             mapped_column(
                 Numeric(12, 2),
                 nullable=False,
@@ -124,6 +128,11 @@ class Pagamento(Base, TimestampMixin):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "status IN ('PENDENTE', 'PAGO', 'ATRASADO')",
+            name="ck_pagamento_status_enum",
+        ),
+        CheckConstraint("valor > 0", name="ck_pagamento_valor_positivo"),
         Index("ix_pagamento_status_vencimento", "status", "data_vencimento"),
         Index("ix_pagamento_pedido", "pedido_id"),
     )

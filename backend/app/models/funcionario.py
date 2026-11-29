@@ -1,13 +1,17 @@
 """Funcionario model."""
 
 import uuid
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import String, Enum, Index
+from sqlalchemy import CheckConstraint, Enum, Index, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
 from .enums import CargoFuncionario
+
+if TYPE_CHECKING:
+    from .embarque import Embarque
+    from .inspecao_qualidade import InspecaoQualidade
 
 
 class Funcionario(Base, TimestampMixin):
@@ -92,7 +96,13 @@ class Funcionario(Base, TimestampMixin):
         lazy="dynamic",
     )
 
-    __table_args__ = (Index("ix_funcionario_cargo_nome", "cargo", "nome"),)
+    __table_args__ = (
+        CheckConstraint(
+            "cargo IN ('INSPECTOR', 'RESPONSAVEL_EMBARQUE', 'OUTRO')",
+            name="ck_funcionario_cargo_enum",
+        ),
+        Index("ix_funcionario_cargo_nome", "cargo", "nome"),
+    )
 
     def __repr__(self) -> str:
         return f"<Funcionario {self.nome} - {self.cargo.value}>"

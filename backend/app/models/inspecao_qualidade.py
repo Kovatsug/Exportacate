@@ -2,13 +2,18 @@
 
 import uuid
 from datetime import date
-from typing import Annotated
+from decimal import Decimal
+from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import String, ForeignKey, Numeric, Date, Text, Enum, Index
+from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Index, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
 from .enums import ResultadoInspecao
+
+if TYPE_CHECKING:
+    from .funcionario import Funcionario
+    from .lote_colheita import LoteColheita
 
 
 class InspecaoQualidade(Base, TimestampMixin):
@@ -55,7 +60,7 @@ class InspecaoQualidade(Base, TimestampMixin):
 
     percentual_defeitos: Mapped[
         Annotated[
-            float,
+            Decimal,
             mapped_column(
                 Numeric(5, 2),
                 nullable=False,
@@ -130,6 +135,14 @@ class InspecaoQualidade(Base, TimestampMixin):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "percentual_defeitos >= 0 AND percentual_defeitos <= 100",
+            name="ck_inspecao_qualidade_percentual_defeitos_faixa",
+        ),
+        CheckConstraint(
+            "resultado IN ('APROVADO', 'REPROVADO')",
+            name="ck_inspecao_qualidade_resultado_enum",
+        ),
         Index("ix_inspecao_lote_data", "lote_id", "data_inspecao"),
         Index("ix_inspecao_resultado_data", "resultado", "data_inspecao"),
     )
