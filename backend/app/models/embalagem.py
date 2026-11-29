@@ -1,14 +1,19 @@
 """Embalagem model."""
 
 import uuid
-from typing import Annotated
+from decimal import Decimal
+from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import String, ForeignKey, Numeric, Enum, Index
+from sqlalchemy import CheckConstraint, Enum, ForeignKey, Index, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from .associations import lote_embalagem
 from .base import Base, TimestampMixin
 from .enums import TipoEmbalagem
-from .associations import lote_embalagem
+
+if TYPE_CHECKING:
+    from .embarque import Embarque
+    from .lote_colheita import LoteColheita
 
 
 class Embalagem(Base, TimestampMixin):
@@ -52,7 +57,7 @@ class Embalagem(Base, TimestampMixin):
 
     peso_total_kg: Mapped[
         Annotated[
-            float,
+            Decimal,
             mapped_column(
                 Numeric(12, 2),
                 nullable=False,
@@ -96,7 +101,12 @@ class Embalagem(Base, TimestampMixin):
         lazy="dynamic",
     )
 
-    __table_args__ = (Index("ix_embalagem_embarque_tipo", "embarque_id", "tipo"),)
+    __table_args__ = (
+        CheckConstraint("tipo IN ('CAIXA', 'PALETE')", name="ck_embalagem_tipo_enum"),
+        # A embalagem nasce com peso 0.00 (sem lotes) e e recalculada pela API.
+        CheckConstraint("peso_total_kg >= 0", name="ck_embalagem_peso_total_kg_nao_negativo"),
+        Index("ix_embalagem_embarque_tipo", "embarque_id", "tipo"),
+    )
 
     def __repr__(self) -> str:
         return f"<Embalagem {self.id} - {self.tipo.value} - {self.peso_total_kg}kg>"

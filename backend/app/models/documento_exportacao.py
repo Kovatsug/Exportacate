@@ -2,13 +2,16 @@
 
 import uuid
 from datetime import date
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import String, ForeignKey, Date, Enum, Index
+from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
 from .enums import TipoDocumentoExportacao
+
+if TYPE_CHECKING:
+    from .embarque import Embarque
 
 
 class DocumentoExportacao(Base, TimestampMixin):
@@ -109,6 +112,10 @@ class DocumentoExportacao(Base, TimestampMixin):
     )
 
     __table_args__ = (
+        CheckConstraint(
+            "tipo IN ('CERTIFICADO_FITOSSANITARIO', 'INVOICE', 'NOTA_FISCAL')",
+            name="ck_documento_exportacao_tipo_enum",
+        ),
         Index("ix_documento_embarque_tipo", "embarque_id", "tipo"),
         Index("ix_documento_numero_tipo", "numero", "tipo"),
     )

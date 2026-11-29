@@ -2,13 +2,19 @@
 
 import uuid
 from datetime import date
-from typing import Annotated
+from decimal import Decimal
+from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import String, ForeignKey, Numeric, Date, Index
+from sqlalchemy import CheckConstraint, Date, ForeignKey, Index, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from .base import Base, TimestampMixin
 from .associations import lote_embalagem
+from .base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from .embalagem import Embalagem
+    from .inspecao_qualidade import InspecaoQualidade
+    from .pomar import Pomar
 
 
 class LoteColheita(Base, TimestampMixin):
@@ -51,7 +57,7 @@ class LoteColheita(Base, TimestampMixin):
 
     quantidade_kg: Mapped[
         Annotated[
-            float,
+            Decimal,
             mapped_column(
                 Numeric(12, 2),
                 nullable=False,
@@ -103,7 +109,11 @@ class LoteColheita(Base, TimestampMixin):
     )
 
     # Índices compostos para consultas frequentes
-    __table_args__ = (Index("ix_lote_pomar_data", "pomar_id", "data_colheita"),)
+    __table_args__ = (
+        CheckConstraint("quantidade_kg > 0", name="ck_lote_colheita_quantidade_kg_positivo"),
+        Index("ix_lote_pomar_data", "pomar_id", "data_colheita"),
+        Index("ix_lote_colheita_variedad", "variedade"),
+    )
 
     def __repr__(self) -> str:
         return f"<LoteColheita {self.id} - {self.variedade} - {self.quantidade_kg}kg>"

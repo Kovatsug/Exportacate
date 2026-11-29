@@ -15,29 +15,29 @@ Entities (11 total):
 """
 
 # Import base classes first (no db dependency)
+from .associations import embarque_pedido, lote_embalagem
 from .base import Base, TimestampMixin
+from .cliente_importador import ClienteImportador
+from .documento_exportacao import DocumentoExportacao
+from .embalagem import Embalagem
+from .embarque import Embarque
 from .enums import (
+    CargoFuncionario,
     ResultadoInspecao,
     StatusEmbarque,
     StatusPagamento,
-    CargoFuncionario,
-    TipoEmbalagem,
     TipoDocumentoExportacao,
+    TipoEmbalagem,
 )
-from .associations import lote_embalagem, embarque_pedido
 
 # Import entities (they use Base from .base)
 from .fazenda import Fazenda
-from .pomar import Pomar
-from .lote_colheita import LoteColheita
-from .inspecao_qualidade import InspecaoQualidade
-from .embalagem import Embalagem
-from .embarque import Embarque
-from .cliente_importador import ClienteImportador
-from .pedido import Pedido
-from .documento_exportacao import DocumentoExportacao
-from .pagamento import Pagamento
 from .funcionario import Funcionario
+from .inspecao_qualidade import InspecaoQualidade
+from .lote_colheita import LoteColheita
+from .pagamento import Pagamento
+from .pedido import Pedido
+from .pomar import Pomar
 
 # db will be imported from app when needed
 # from .. import db

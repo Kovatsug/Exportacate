@@ -15,6 +15,7 @@ from datetime import date
 import pytest
 from sqlalchemy import event, func, or_, select, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import app.seed as seed_module
@@ -39,6 +40,7 @@ from app.models import (
 )
 from app.seed import (
     FAZENDAS,
+    LOTES,
     POMARES,
     SeedAmbiguityError,
     SeedConflictError,
@@ -393,17 +395,31 @@ def test_seed_completa_banco_parcialmente_populado(db):
 
 
 def test_seed_rejeita_chave_natural_ambigua(db):
-    """Mais de um registro para a mesma chave interrompe o seed."""
+    """Mais de um registro para a mesma chave interrompe o seed.
+
+    A ambiguidade e criada em `lote_colheita`: o banco permite varios lotes com
+    o mesmo (pomar, data), mas o seed nao pode escolher um deles por conta
+    propria.
+    """
     session = db.session()
     fazenda = Fazenda(**FAZENDAS[0])
     session.add(fazenda)
     session.flush()
+    pomar = Pomar(
+        fazenda_id=fazenda.id,
+        variedade=POMARES[0]["variedade"],
+        area_hectares=POMARES[0]["area_hectares"],
+    )
+    session.add(pomar)
+    session.flush()
+    dados_lote = LOTES["L1"]
     for _ in range(2):
         session.add(
-            Pomar(
-                fazenda_id=fazenda.id,
-                variedade=POMARES[0]["variedade"],
-                area_hectares=POMARES[0]["area_hectares"],
+            LoteColheita(
+                pomar_id=pomar.id,
+                data_colheita=dados_lote["data_colheita"],
+                quantidade_kg=dados_lote["quantidade_kg"],
+                variedade=dados_lote["variedade"],
             )
         )
     session.commit()
@@ -413,8 +429,40 @@ def test_seed_rejeita_chave_natural_ambigua(db):
 
     contagens = _contagens(session)
     assert contagens["Fazenda"] == 1
-    assert contagens["Pomar"] == 2
-    assert all(total == 0 for nome, total in contagens.items() if nome not in {"Fazenda", "Pomar"})
+    assert contagens["Pomar"] == 1
+    assert contagens["LoteColheita"] == 2
+    assert all(
+        total == 0
+        for nome, total in contagens.items()
+        if nome not in {"Fazenda", "Pomar", "LoteColheita"}
+    )
+
+
+def test_banco_recusa_pomar_duplicado_na_fazenda(db):
+    """A unicidade (fazenda, variedade) e garantida pelo banco."""
+    session = db.session()
+    fazenda = Fazenda(**FAZENDAS[0])
+    session.add(fazenda)
+    session.flush()
+    session.add(
+        Pomar(
+            fazenda_id=fazenda.id,
+            variedade=POMARES[0]["variedade"],
+            area_hectares=POMARES[0]["area_hectares"],
+        )
+    )
+    session.commit()
+
+    session.add(
+        Pomar(
+            fazenda_id=fazenda.id,
+            variedade=POMARES[0]["variedade"],
+            area_hectares=POMARES[1]["area_hectares"],
+        )
+    )
+    with pytest.raises(IntegrityError):
+        session.commit()
+    session.rollback()
 
 
 def test_seed_rejeita_associacao_com_quantidade_incorreta(db):

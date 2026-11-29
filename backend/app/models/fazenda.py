@@ -1,12 +1,15 @@
 """Fazenda model."""
 
 import uuid
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import String, Text
+from sqlalchemy import String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from .pomar import Pomar
 
 
 class Fazenda(Base, TimestampMixin):
