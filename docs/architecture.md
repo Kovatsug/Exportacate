@@ -5,104 +5,208 @@
 O sistema segue uma arquitetura **cliente-servidor desacoplada**:
 
 - **Frontend**: aplicação React/Next.js, responsável pela interface e consumo
-  da API via requisições HTTP (fetch/axios).
-- **Backend**: API REST em Flask, organizada em 3 camadas, responsável pelas
+  da API via requisições HTTP (cliente HTTP centralizado em `frontend/lib/api.ts`).
+- **Backend**: API REST em Flask, organizada em camadas, responsável pelas
   regras de negócio e persistência dos dados.
-- **Banco de dados**: relacional (PostgreSQL ou MySQL), acessado via ORM
-  (SQLAlchemy).
+- **Banco de dados**: relacional (PostgreSQL em produção, SQLite em
+  desenvolvimento/testes), acessado via ORM (SQLAlchemy 2).
 
 ```
-[ Next.js + React + Tailwind ]  <-- HTTP/JSON -->  [ Flask API ]  <-->  [ PostgreSQL/MySQL ]
-        (Vercel)                                   (rotas / serviços / modelos)
+[ Next.js + React + Tailwind ]  <-- HTTP/JSON -->  [ Flask API ]  <-->  [ PostgreSQL / SQLite ]
+        (Vercel)                                   (rotas / schemas / serviços / modelos)
 ```
 
 ## 2. Repositório de código
 
-- Código-fonte versionado em repositório **público no GitHub**.
-- Estrutura sugerida:
-
-```
+```text
 exportacate/
 ├── backend/
 │   ├── app/
-│   │   ├── models/      # camada de modelos (SQLAlchemy)
-│   │   ├── services/    # camada de serviços (regras de negócio)
-│   │   ├── routes/      # camada de rotas (endpoints Flask)
+│   │   ├── models/       # camada de modelos (SQLAlchemy)
+│   │   ├── services/     # camada de serviços (regras de negócio)
+│   │   ├── routes/       # camada de rotas (endpoints Flask)
+│   │   ├── schemas/      # validação de entrada
+│   │   ├── utils/        # paginação, ordenação, filtros
+│   │   ├── serializers.py
+│   │   ├── exceptions.py
 │   │   ├── __init__.py
 │   │   └── config.py
-│   ├── pyproject.toml    # Poetry configuration
-│   ├── poetry.lock       # Poetry lock file
-│   ├── .env.example      # Environment variables template
+│   ├── migrations/       # Alembic / Flask-Migrate
+│   ├── tests/            # Pytest (unitário, integração, API)
+│   ├── pyproject.toml
 │   └── run.py
 ├── frontend/
-│   ├── app/              # páginas Next.js (App Router)
-│   ├── components/
+│   ├── app/              # páginas Next.js (App Router), grupo (app) = layout autenticado
+│   ├── components/       # componentes reutilizáveis (ui/ e layout/)
+│   ├── hooks/            # hooks de dados (useListagem, useOpcoes)
+│   ├── lib/              # cliente HTTP, tipos e formatadores
 │   ├── package.json
 │   └── tailwind.config.js
 ├── docs/
 │   ├── miniworld.md
 │   ├── architecture.md
-│   └── screenshots/      # prints de execução local
+│   ├── API.md            # contrato REST canônico
+│   ├── DB_REVIEW.md      # revisão de schema e constraints
+│   └── DEVELOPMENT_PROGRESS.md
 └── README.md
 ```
 
-- O `README.md` na raiz deve conter: descrição do projeto, pré-requisitos,
-  passo a passo para instalar e rodar backend e frontend localmente, link do
-  sistema hospedado e prints de execução.
-
 ## 3. Backend
 
-- **Linguagem/Framework**: Python + Flask
-- **ORM**: SQLAlchemy
-- **Banco de dados**: PostgreSQL ou MySQL
-- **Organização em 3 camadas**:
-  1. **Modelos** (`app/models`): classes SQLAlchemy que representam as
-     entidades do minimundo (Fazenda, Pomar, LoteColheita, InspecaoQualidade,
-     Embalagem, Embarque, ClienteImportador, Pedido, DocumentoExportacao,
-     Pagamento, Funcionario) e seus relacionamentos.
-  2. **Serviços** (`app/services`): regras de negócio (ex.: validar se um
-     lote pode ser aprovado, calcular peso total de um embarque, atualizar
-     status de pagamento). Os serviços não conhecem detalhes de HTTP.
-  3. **Rotas** (`app/routes`): endpoints REST (Blueprints do Flask) que
-     recebem a requisição, chamam os serviços e devolvem JSON.
-- Exemplo de fluxo: `POST /lotes` → rota valida payload → chama
-  `LoteService.criar_lote()` → serviço usa `LoteColheita` (modelo) para
-  persistir no banco → rota retorna JSON de resposta.
-- Autenticação (se aplicável): JWT simples entre frontend e backend.
-- CORS habilitado para permitir chamadas do domínio do frontend (Vercel).
+### 3.1 Camadas
+
+| Camada | Pasta/arquivo | Responsabilidade | Proibições |
+|---|---|---|---|
+| HTTP | `app/routes/` | parsing do request, delegação, resposta JSON | SQL e regra de negócio |
+| Validação | `app/schemas/` | tipos, faixas, formatos, campos obrigatórios | acesso ao banco |
+| Domínio | `app/services/` | regras de negócio, transações, agregados | `flask.request`, `Response` |
+| Persistência | `app/models/` | entidades SQLAlchemy e tabelas associativas | lógica de aplicação |
+| Apresentação | `app/serializers.py` | modelo → JSON | acesso ao banco |
+
+Fluxo de uma escrita:
+
+```
+POST /api/embalagens
+  → route: json_body() + service.embalagem_service.criar()
+  → service: valida lote aprovado, recalcula peso, db.session.commit()
+  → serializer: serialize_embalagem(...)
+  → route: criado(payload)
+```
+
+### 3.2 Erros
+
+`app/exceptions.py` define as exceções de domínio. Um handler registered em
+`create_app()` as converte no envelope `{"error": {...}}`:
+
+| Exceção | HTTP | Uso |
+|---|---|---|
+| `ValidationError` | 400 | payload inválido (campo obrigatório, formato, valor fora da faixa) |
+| `BadRequestError` | 400 | corpo JSON malformado (não interpretável) |
+| `UnsupportedMediaTypeError` | 415 | `Content-Type` diferente de `application/json` |
+| `NotFoundError` | 404 | recurso inexistente |
+| `ConflictError` | 409 | unicidade / estado conflitante |
+| `BusinessRuleError` | 422 | regra de negócio violada |
+| `AuthenticationError` / `AuthorizationError` | 401 / 403 | preparado para a fase de autenticação |
+
+Erros internos (exceções não tratadas, violações de integridade) viram 500/409
+genéricos; o detalhe fica **apenas no log**, nunca na resposta.
+
+### 3.3 Persistência
+
+- 11 entidades com UUID (`String(36)`), `created_at`/`updated_at` e FKs com
+  `ondelete` explícito (`RESTRICT` em todas, inclusive nas tabelas
+  associativas: o histórico de rastreabilidade nunca é apagado em silêncio).
+- Valores de domínio (`Numeric`) — nunca `float` para persistir pesos,
+  quantidades ou dinheiro; as colunas são tipadas como `Mapped[Decimal]`.
+- Enums como `Enum(..., native_enum=False, validate_strings=True)`, para
+  portabilidade entre PostgreSQL e SQLite, com `CHECK` de domínio fechado em
+  todas as colunas de enumeração.
+- Integridade garantida também no banco: 15 `CHECK` constraints (positividade,
+  faixas e domínio), `UNIQUE` na chave natural `pomar (fazenda_id, variedade)`
+  e índices de apoio às consultas de listagem e do dashboard. As regras
+  espelham exatamente as validações da API (revisão em `docs/DB_REVIEW.md`).
+- Agregações de domínio centralizadas em `app/services/quantidades.py`
+  (quantidade disponível, status de qualidade, quantidade atendida).
+- Exclusões: só são permitidas quando não há dependências (o serviço responde
+  `409 CONFLICT` caso contrário), preservando o histórico de exportação.
+
+### 3.4 Convenções de API
+
+- Prefixo único `/api` (blueprint `api_bp`), health check em `/health`.
+- Envelope de sucesso: `{ "data": ... }`; coleções: `{ "data": [...], "meta": {...} }`.
+- Envelope de erro: `{ "error": { "code", "message", "details" } }`.
+- Todo endpoint de listagem aceita `page`, `per_page`, `sort`, `order` e os
+  filtros específicos do recurso, e devolve `meta` com a paginação.
+- As whitelists de ordenação e as regras de filtro estão documentadas em
+  `docs/API.md` (fonte canônica do contrato).
+
+### 3.5 Autenticação
+
+Não implementada nesta entrega: o minimundo não define papéis de acesso ao
+sistema. As medidas aplicadas são CORS com whitelist, validação de payload no
+backend e `SECRET_KEY` obrigatória em produção. A decisão e o plano estão em
+`docs/DEVELOPMENT_PROGRESS.md` (Fase 6).
+
+### 3.6 Invariantes de domínio
+
+Regras transversais, aplicadas nos serviços e garantidas também por testes de
+regressão:
+
+- **Carga despachada é imutável**: com o embarque fora de `PREPARACAO`, toda
+  escrita da logística é recusada com `409` — campos do embarque, vínculo de
+  pedidos, embalagens (e seus lotes) e documentos (criação, edição,
+  transferência e exclusão).
+- **Pagamento quitado é histórico**: em `PAGO`, `valor` e `data_vencimento` são
+  imutáveis (`422`); `data_pagamento` continua ajustável, mas nunca pode ser
+  futura (`400`) e só existe com status `PAGO`.
+- **Teto financeiro revalidado**: o valor total do pedido é recalculado a cada
+  edição; se um pagamento vinculado ultrapassar o novo total, a edição é
+  recusada (`422`).
+- **Critério canônico de atraso**: um pagamento está atrasado quando **não** é
+  `PAGO` **e** sua `data_vencimento` já passou. O mesmo critério vale em
+  `/api/pagamentos`, `/api/pedidos` (`status_pagamento`), nos serializers e no
+  dashboard — assim `PENDENTE`/`ATRASADO`/`PAGO` são disjuntos e completos, e
+  `total = pendentes + atrasados + pagos`.
+- **Nada é ignorado em silêncio**: campos com sub-recurso próprio (`pedidos`,
+  `lotes`, `embarque_id`, `pedido_id`) são recusados com `400` no `PUT` em vez de
+  descartados.
+
+O contrato completo está em `docs/API.md` (fonte canônica).
 
 ## 4. Frontend
 
-- **Framework**: Next.js (React)
-- **Estilização**: Tailwind CSS
-- Páginas principais: Dashboard, Fazendas/Pomares, Lotes de Colheita,
-  Inspeções, Embalagens/Embarques, Clientes, Pedidos, Pagamentos.
-- Consome a API do backend via variável de ambiente
-  `NEXT_PUBLIC_API_URL`, apontando para a URL do backend hospedado.
+- **Framework**: Next.js 14 (App Router) + React 18 + TypeScript estrito.
+- **Estilização**: Tailwind CSS, paleta `primary` (verde).
+- **Comunicação**: `frontend/lib/api.ts` é o **único** ponto de acesso HTTP
+  (`apiGet`/`apiListar`/`apiPost`/`apiPut`/`apiDelete`), com timeout,
+  `AbortController` e erro normalizado (`ApiError` com `code`, `message`,
+  `details`). Nenhum componente chama `fetch` diretamente.
+- **Tipagem**: `frontend/lib/types.ts` espelha o contrato de `docs/API.md`.
+- **Páginas**: Dashboard, Fazendas, Pomares, Lotes, Inspeções, Embalagens,
+  Embarques, Clientes, Pedidos, Documentos, Pagamentos, Funcionários.
+- **Estados**: toda listagem tem estado de carregamento, vazio e de erro;
+  formulários validam no cliente **e** no servidor (o backend é a fronteira de
+  confiança).
+- **Camadas de componentes**:
+  - `components/ui/` — biblioteca interna (Button, Card, Badge, Form/DataTable,
+    Pagination, Modal/ConfirmDialog, Toast, PageHeader, States);
+  - `components/layout/AppShell.tsx` — casca de navegação (sidebar responsiva +
+    header), aplicada pelo layout do grupo `(app)`;
+  - `hooks/useListagem.ts` — estado de listagem paginada (filtros, ordenação e
+    paginação **delegados ao servidor**); `hooks/useOpcoes.ts` — coleções
+    curtas para `<select>`.
+
+### 4.1 Fluxo de uma tela de listagem
+
+```
+Componente de página (client component)
+  → useListagem<T>('/fazendas', { q })      # filtros + sort + order + page
+  → lib/api.ts → apiListar<T>('/fazendas')  # GET /api/fazendas?page=1&...
+  ← { data: [...], meta: { page, per_page, total, total_pages } }
+  → DataTable + Pagination + estados (loading/empty/error)
+```
+
+A ordenação e a paginação são sempre resolvidas no banco (whitelist de campos
+no backend); o frontend nunca reordena nem filtra a coleção recebida.
 
 ## 5. Hospedagem
 
-- **Frontend**: hospedado na **Vercel**, a partir do repositório GitHub
-  (deploy automático a cada push na branch principal).
-- **Backend + banco de dados**: hospedados em um serviço compatível com
-  aplicações Flask persistentes (ex.: Render, Railway ou similar), já que a
-  Vercel é otimizada para frontend/serverless. A URL pública da API é
-  configurada no frontend via variável de ambiente.
-- **Variáveis de ambiente** (exemplo):
-  - Backend: `DATABASE_URL`, `SECRET_KEY`
-  - Frontend: `NEXT_PUBLIC_API_URL`
+- **Frontend**: Vercel, deploy automático a partir da branch `main`.
+- **Backend + banco**: serviço persistente compatível com Flask (Render,
+  Railway, Neon, Supabase…), com `DATABASE_URL` para PostgreSQL.
+- **Variáveis de ambiente**: backend (`DATABASE_URL`, `SECRET_KEY`,
+  `FRONTEND_URL`, `FLASK_ENV`); frontend (`NEXT_PUBLIC_API_URL`).
 
 ## 6. Dados de exemplo
 
-O banco é populado com um script de *seed* (`backend/app/seed.py`) contendo
-dados coerentes: fazendas e pomares fictícios, lotes de colheita, inspeções,
-embarques, clientes importadores (ex.: EUA, Países Baixos, Espanha), pedidos
-e pagamentos, para permitir a demonstração completa do fluxo do sistema.
+O seed (`backend/app/seed.py`) popula um cenário coerente e **fictício** de
+exportação: 2 fazendas, 3 pomares (Hass, Fortuna, Breda), 4 funcionários, 5
+lotes, 6 inspeções (aprovadas e reprovadas), 4 clientes, 3 pedidos, 2
+embarques, 4 embalagens, 6 documentos, 3 pagamentos e as tabelas associativas.
 
-O seed é executado manualmente (nunca na inicialização do servidor), é
-idempotente (não duplica registros quando executado novamente), roda em uma
-única transação com *rollback* em caso de erro e não executa nenhuma operação
-destrutiva:
+Características: idempotente, transacional (rollback em erro), não destrutivo,
+executado **manualmente** (nunca no start do servidor) e bloqueado por padrão
+em bancos externos (`--allow-external`).
 
 ```bash
 cd backend
