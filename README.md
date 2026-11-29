@@ -10,6 +10,9 @@ Trabalho da disciplina de Desenvolvimento Web (AV6) — IFC.
 
 - [Minimundo e entidades](docs/miniworld.md)
 - [Arquitetura](docs/architecture.md)
+- [Contrato da API REST](docs/API.md)
+- [Progresso do desenvolvimento](docs/DEVELOPMENT_PROGRESS.md)
+- [Revisão do banco de dados](docs/DB_REVIEW.md)
 
 ## Equipe
 
@@ -24,6 +27,27 @@ Trabalho da disciplina de Desenvolvimento Web (AV6) — IFC.
 - **Backend**: Python 3.11+, Flask, SQLAlchemy, PostgreSQL (produção) / SQLite (desenvolvimento), gerenciado com Poetry
 - **Frontend**: React, Next.js 14, Tailwind CSS
 - **Hospedagem**: Vercel (frontend) + Render/Railway/similar (backend)
+
+## Funcionalidades
+
+| Módulo | Tela | O que faz |
+|---|---|---|
+| Dashboard | `/dashboard` | KPIs do ciclo exportador, produção por fazenda, embarques ativos, pedidos em aberto e pagamentos pendentes (dados reais do banco) |
+| Produção | `/fazendas`, `/pomares`, `/lotes`, `/inspecoes` | Cadastro da origem, areas por pomar, quantidades colhidas e resultado da inspeção de qualidade |
+| Logística | `/embalagens`, `/embarques`, `/documentos` | Embalagem de lotes **aprovados**, rastreabilidade, status do embarque e documentos de exportação |
+| Comercial | `/clientes`, `/pedidos`, `/pagamentos` | Importadores, pedidos com saldo de atendimento e cobrança com atraso |
+| Operação | `/funcionarios` | Inspetores e responsáveis por embarque, com histórico de atuação |
+
+Backend com **78 rotas REST** (`/api/...`) sobre 11 entidades, com paginação,
+filtros, ordenação validada e erros padronizados
+(`{data, meta}` / `{error:{code,message,details}}`). Detalhes em
+[`docs/API.md`](docs/API.md).
+
+O schema do banco tem a integridade reforçada no próprio banco (15 `CHECK`
+constraints, unicidade da chave natural `(fazenda_id, variedade)` de pomares e
+`ON DELETE RESTRICT` nas tabelas de associação, para que o histórico de
+rastreabilidade nunca seja apagado em silêncio). Detalhes em
+[`docs/DB_REVIEW.md`](docs/DB_REVIEW.md).
 
 ## Configuração de Ambiente
 
@@ -149,15 +173,26 @@ echo "NEXT_PUBLIC_API_URL=http://localhost:5000" > .env.local
 npm run dev
 ```
 
-O frontend sobe em `http://localhost:3000`.
+O frontend sobe em `http://localhost:3000` e redireciona `/` para
+`/dashboard`. Detalhes em [`frontend/README.md`](frontend/README.md).
 
-### Executar Testes (Backend)
+### Executar Testes
+
+**Backend** (326 testes, cobertura de 92%):
 
 ```bash
 cd backend
-poetry run pytest
-# ou com cobertura:
-poetry run pytest --cov=app --cov-report=term-missing
+poetry run pytest            # com cobertura
+poetry run pytest --no-cov   # sem cobertura
+```
+
+**Frontend** (lint + tipos + build):
+
+```bash
+cd frontend
+npm run lint
+npm run typecheck
+npm run build
 ```
 
 ## Deploy
