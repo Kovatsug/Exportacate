@@ -3,13 +3,32 @@
  *
  * Regra do projeto: **nenhum componente chama `fetch` diretamente**.
  * Use `apiGet`, `apiListar`, `apiPost`, `apiPut` e `apiDelete`.
+ *
+ * O browser conversa **apenas** com o BFF (`/api`, mesma origem): o token da
+ * sessao vive em cookie `HttpOnly` (gerenciado pelo BFF) e o contexto de aba
+ * (`contexto_aba` e `organizacaoAtiva`) vive em `sessionStorage` (escopo de
+ * aba, nunca compartilhado entre abas do mesmo perfil).
  */
 
 import type { ApiErrorPayload, ApiResponse, Paginated } from './types';
 
-const RAW_API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:5000';
-const BASE_URL = `${RAW_API_URL.replace(/\/+$/, '')}/api`;
+/** Base relativa: as chamadas do browser passam pelo Route Handler do BFF. */
+const BASE_URL = '/api';
 const TIMEOUT_MS = 15_000;
+
+/** Chaves de sessionStorage (escopo de aba: so sobrevive a essa aba). */
+const CONTEXTO_ABA_KEY = 'exportacate_contexto_aba';
+const ORGANIZACAO_ATIVA_KEY = 'exportacate_org_ativa';
+
+/** Metodos mutantes exigem o cabecalho anti-CSRF no BFF. */
+export const CABECALHO_CSRF = 'X-Requested-With';
+export const VALOR_CSRF = 'XMLHttpRequest';
+
+/** Cabecalhos de isolamento por aba (enviados em toda requisicao). */
+export const CABECALHO_CONTEXTO_ABA = 'X-Contexto-Aba';
+export const CABECALHO_ORGANIZACAO = 'X-Organizacao-Id';
+
+const METODOS_MUTANTES = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 export type QueryValue = string | number | boolean | undefined | null;
 export type QueryParams = Record<string, QueryValue>;
@@ -38,7 +57,7 @@ export function apiUrl(path: string): string {
   return `${BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
 }
 
-function buildUrl(path: string, params?: QueryParams): string {
+export function buildUrl(path: string, params?: QueryParams): string {
   const base = apiUrl(path);
   if (!params) {
     return base;
@@ -57,6 +76,60 @@ function buildUrl(path: string, params?: QueryParams): string {
   return `${base}${base.includes('?') ? '&' : '?'}${query}`;
 }
 
+/**
+ * Identificador publico do contexto de autenticacao da aba corrente.
+ *
+ * E gerado aleatoriamente na primeira requisicao da aba e persistido em
+ * `sessionStorage`, de modo que:
+ * - sobrevive a refresh (F5) da mesma aba;
+ * - nao e compartilhado com outras abas do mesmo perfil;
+ * - e limpo quando a aba e fechada.
+ *
+ * Nao e uma credencial: apenas seleciona qual sessao o BFF deve usar
+ * para esta aba. O segredo de autenticacao continua sendo o token
+ * opaco (cookie HttpOnly / mapeamento server-side).
+ */
+export function obterContextoAba(): string {
+  if (typeof sessionStorage === 'undefined') {
+    return '';
+  }
+  let contexto = sessionStorage.getItem(CONTEXTO_ABA_KEY);
+  if (!contexto) {
+    contexto = crypto.randomUUID();
+    sessionStorage.setItem(CONTEXTO_ABA_KEY, contexto);
+  }
+  return contexto;
+}
+
+/** Id da organizacao ativa da aba corrente (sessionStorage). */
+export function obterOrganizacaoAtiva(): string | null {
+  if (typeof sessionStorage === 'undefined') {
+    return null;
+  }
+  return sessionStorage.getItem(ORGANIZACAO_ATIVA_KEY);
+}
+
+/** Define a organizacao ativa da aba corrente (sessionStorage). */
+export function definirOrganizacaoAtiva(id: string | null): void {
+  if (typeof sessionStorage === 'undefined') {
+    return;
+  }
+  if (id) {
+    sessionStorage.setItem(ORGANIZACAO_ATIVA_KEY, id);
+  } else {
+    sessionStorage.removeItem(ORGANIZACAO_ATIVA_KEY);
+  }
+}
+
+/** Limpa o contexto de autenticacao da aba corrente (logout da aba). */
+export function limparContextoAba(): void {
+  if (typeof sessionStorage === 'undefined') {
+    return;
+  }
+  sessionStorage.removeItem(CONTEXTO_ABA_KEY);
+  sessionStorage.removeItem(ORGANIZACAO_ATIVA_KEY);
+}
+
 async function request<T>(
   method: string,
   path: string,
@@ -64,6 +137,12 @@ async function request<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const mutante = METODOS_MUTANTES.has(method.toUpperCase());
+
+  // Contexto de aba: cabecalho publico que permite ao BFF selecionar o
+  // token de sessao correto para esta aba (isolamento multiusuario).
+  const contextoAba = obterContextoAba();
+  const organizacaoAtiva = obterOrganizacaoAtiva();
 
   let response: Response;
   try {
@@ -71,11 +150,15 @@ async function request<T>(
       method,
       headers: {
         Accept: 'application/json',
+        ...(contextoAba ? { [CABECALHO_CONTEXTO_ABA]: contextoAba } : {}),
+        ...(organizacaoAtiva ? { [CABECALHO_ORGANIZACAO]: organizacaoAtiva } : {}),
         ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(mutante ? { [CABECALHO_CSRF]: VALOR_CSRF } : {}),
       },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: controller.signal,
       cache: 'no-store',
+      credentials: 'include',
     });
   } catch (erro) {
     if (erro instanceof DOMException && erro.name === 'AbortError') {

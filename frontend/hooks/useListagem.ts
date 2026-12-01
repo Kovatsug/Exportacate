@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiListar, mensagemDeErro, type QueryParams, type QueryValue } from '@/lib/api';
+import { useAuth } from '@/hooks/useAuth';
 import type { PageMeta } from '@/lib/types';
 
 const META_VAZIO: PageMeta = { page: 1, per_page: 20, total: 0, total_pages: 0 };
@@ -43,6 +44,12 @@ export interface Listagem<T> {
  * ordenacao e a paginacao. Nenhum dado e filtrado no navegador.
  */
 export function useListagem<T>(caminho: string, filtrosIniciais: QueryParams = {}): Listagem<T> {
+  // A listagem e **por tenant**: quando a organizacao ativa muda, os
+  // dados precisam ser recarregados — sem isso, a tela continuaria
+  // exibindo os dados da organizacao anterior.
+  const { organizacaoAtiva } = useAuth();
+  const organizacaoId = organizacaoAtiva?.id ?? '';
+
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(20);
   const [sort, setSort] = useState<string | undefined>(undefined);
@@ -76,7 +83,7 @@ export function useListagem<T>(caminho: string, filtrosIniciais: QueryParams = {
 
   useEffect(() => {
     void recarregar();
-  }, [recarregar]);
+  }, [recarregar, organizacaoId]);
 
   const irParaPagina = useCallback((novaPagina: number) => {
     setPage(Math.max(1, novaPagina));

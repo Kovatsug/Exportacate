@@ -2,7 +2,9 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useAuth } from '@/hooks/useAuth';
+import { podeAcessar } from '@/lib/permissions';
 
 interface NavItem {
   href: string;
@@ -50,6 +52,12 @@ function icone(caminho: string): ReactNode {
           <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m5 2a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
       );
+    case 'atribuicoes':
+      return (
+        <svg {...comum} aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M9 5h6m-5 4h4m-6 4h8M5 3h14v18H5z" />
+        </svg>
+      );
     case 'embalagens':
       return (
         <svg {...comum} aria-hidden="true">
@@ -92,6 +100,12 @@ function icone(caminho: string): ReactNode {
           <path strokeLinecap="round" strokeLinejoin="round" d="M12 12a4 4 0 100-8 4 4 0 000 8zm-8 9a8 8 0 1116 0" />
         </svg>
       );
+    case 'usuarios':
+      return (
+        <svg {...comum} aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-1a4 4 0 00-3-3.87M9 20H4v-1a5 5 0 019.33-2.59M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 12a2 2 0 11-4 0 2 2 0 014 0z" />
+        </svg>
+      );
     default:
       return null;
   }
@@ -109,6 +123,7 @@ const GRUPOS: NavGroup[] = [
       { href: '/pomares', label: 'Pomares', icon: icone('pomares') },
       { href: '/lotes', label: 'Lotes de colheita', icon: icone('lotes') },
       { href: '/inspecoes', label: 'Inspeções', icon: icone('inspecoes') },
+      { href: '/atribuicoes', label: 'Atribuições', icon: icone('atribuicoes') },
     ],
   },
   {
@@ -131,15 +146,50 @@ const GRUPOS: NavGroup[] = [
     title: 'Operação',
     items: [{ href: '/funcionarios', label: 'Funcionários', icon: icone('funcionarios') }],
   },
+  {
+    title: 'Administração',
+    items: [{ href: '/admin/usuarios', label: 'Usuários', icon: icone('usuarios') }],
+  },
 ];
+
+function iniciais(nome: string | null | undefined): string {
+  if (!nome) {
+    return '—';
+  }
+  const partes = nome.trim().split(/\s+/).filter(Boolean);
+  if (partes.length === 0) {
+    return '—';
+  }
+  if (partes.length === 1) {
+    return partes[0].slice(0, 2).toUpperCase();
+  }
+  return `${partes[0][0]}${partes[partes.length - 1][0]}`.toUpperCase();
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [menuAberto, setMenuAberto] = useState(false);
+  const idOrganizacao = useId();
+
+  const {
+    usuario,
+    organizacoes,
+    organizacaoAtiva,
+    permissoes,
+    ehAdminPlataforma,
+    trocarOrganizacao,
+    sair,
+  } = useAuth();
 
   useEffect(() => {
     setMenuAberto(false);
   }, [pathname]);
+
+  /** Itens visiveis para o usuario (filtro por permissao). */
+  const grupos = GRUPOS.map((grupo) => ({
+    ...grupo,
+    items: grupo.items.filter((item) => podeAcessar(permissoes, item.href)),
+  })).filter((grupo) => grupo.items.length > 0);
 
   const conteudo = (
     <div className="flex h-full flex-col">
@@ -164,7 +214,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
 
       <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label="Navegação principal">
-        {GRUPOS.map((grupo) => (
+        {grupos.map((grupo) => (
           <div key={grupo.title}>
             <p className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
               {grupo.title}
@@ -194,8 +244,51 @@ export function AppShell({ children }: { children: ReactNode }) {
         ))}
       </nav>
 
-      <div className="border-t border-gray-800/60 px-5 py-3">
-        <p className="text-[11px] text-gray-500">API: {process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:5000'}</p>
+      <div className="border-t border-gray-800/60 px-4 py-3">
+        {/* O seletor aparece para quem pode trocar de tenant: o administrador
+            da plataforma (mesmo com uma unica organizacao) e quem tem mais
+            de um vinculo. */}
+        {ehAdminPlataforma || organizacoes.length > 1 ? (
+          <div className="mb-3">
+            <label
+              htmlFor={idOrganizacao}
+              className="block text-[11px] font-semibold uppercase tracking-wider text-gray-500"
+            >
+              Organização
+            </label>
+            <select
+              id={idOrganizacao}
+              value={organizacaoAtiva?.id ?? organizacoes[0]?.id ?? ''}
+              onChange={(evento) => void trocarOrganizacao(evento.target.value)}
+              className="mt-1 w-full rounded-md border border-gray-700 bg-gray-800 px-2 py-1.5 text-xs text-gray-100 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+            >
+              {organizacoes.map((organizacao) => (
+                <option key={organizacao.id} value={organizacao.id}>
+                  {organizacao.nome}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 text-xs font-semibold text-primary-700">
+            {iniciais(usuario?.nome)}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium leading-tight text-white">
+              {usuario?.nome ?? 'Usuário'}
+            </p>
+            <p className="truncate text-[11px] leading-tight text-gray-400">{usuario?.email ?? ''}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void sair()}
+            className="shrink-0 rounded-md border border-gray-700 px-2 py-1 text-[11px] font-medium text-gray-300 transition-colors hover:bg-gray-800 hover:text-white"
+          >
+            Sair
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -224,18 +317,23 @@ export function AppShell({ children }: { children: ReactNode }) {
             aria-label="Abrir menu"
           >
             <svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path d="M3 5.5A.5.5 0 013.5 5h13a.5.5 0 010 1h-13a.5.5 0 01-.5-.5zM3 10a.5.5 0 01.5-.5h13a.5.5 0 010 1h-13A.5.5 0 013 10zm0 4.5a.5.5 0 01.5-.5h13a.5.5 0 010 1h-13a.5.5 0 01-.5-.5z" />
+              <path d="M3 5.5A.5.5 0 013.5 5h13a.5.5 0 010 1h-13a.5.5 0 01-.5-.5zM3 10a.5.5 0 01.5-.5h13a.5.5 0 01.5.5 0 01-.5.5h-13A.5.5 0 013 10zm0 4.5a.5.5 0 01.5-.5h13a.5.5 0 01.5.5 0 01-.5.5h-13a.5.5 0 01-.5-.5z" />
             </svg>
           </button>
           <div className="lg:hidden">
             <span className="text-sm font-semibold text-gray-900">Exportacate</span>
           </div>
           <div className="ml-auto flex items-center gap-3">
-            <span className="hidden text-xs text-gray-500 sm:inline">
+            {organizacaoAtiva ? (
+              <span className="hidden rounded-full bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-700 ring-1 ring-inset ring-primary-200 sm:inline">
+                {organizacaoAtiva.nome}
+              </span>
+            ) : null}
+            <span className="hidden text-xs text-gray-500 md:inline">
               Ciclo de exportação: colheita → inspeção → embalagem → embarque → pagamento
             </span>
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-primary-100 text-xs font-semibold text-primary-700">
-              EX
+              {iniciais(usuario?.nome)}
             </span>
           </div>
         </header>

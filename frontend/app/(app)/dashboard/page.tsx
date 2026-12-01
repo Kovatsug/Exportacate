@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { apiGet, mensagemDeErro } from '@/lib/api';
+import { useAuth } from '@/hooks/useAuth';
 import {
   formatCurrency,
   formatDate,
@@ -24,6 +25,11 @@ import { ErrorState, Loading } from '@/components/ui/States';
 import { PageHeader } from '@/components/ui/PageHeader';
 
 export default function DashboardPage() {
+  // Os indicadores sao **por tenant**: a troca de organizacao precisa
+  // recarregar os dados (senao a tela mostraria o tenant anterior).
+  const { organizacaoAtiva } = useAuth();
+  const organizacaoId = organizacaoAtiva?.id ?? '';
+
   const [resumo, setResumo] = useState<DashboardResumo | null>(null);
   const [producao, setProducao] = useState<DashboardProducao[]>([]);
   const [pedidos, setPedidos] = useState<DashboardPedido[]>([]);
@@ -58,7 +64,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     void carregar();
-  }, [carregar]);
+  }, [carregar, organizacaoId]);
 
   if (carregando && !resumo) {
     return <Loading label="Carregando indicadores…" />;

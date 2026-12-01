@@ -254,6 +254,129 @@ export interface Funcionario {
 }
 
 /* ------------------------------------------------------------------ */
+/* Autenticacao e acesso (multi-tenant / RBAC)                         */
+/* ------------------------------------------------------------------ */
+
+export interface UsuarioSessao {
+  id: UUID;
+  nome: string;
+  email: string;
+  ativo?: boolean;
+  deve_trocar_senha: boolean;
+  ultimo_login_em: string | null;
+}
+
+export interface OrganizacaoResumo {
+  id: UUID;
+  nome: string;
+  slug: string;
+}
+
+/** Payload de `GET /api/organizacoes` (administrador da plataforma). */
+export interface OrganizacaoPlataforma extends OrganizacaoResumo {
+  documento: string | null;
+  ativo: boolean;
+}
+
+/** Payload de `GET /api/auth/me`. */
+export interface ContextoSessao {
+  usuario: UsuarioSessao;
+  organizacao_ativa: OrganizacaoResumo | null;
+  organizacoes: OrganizacaoResumo[];
+  eh_admin_plataforma: boolean;
+  permissoes: string[];
+  /** `null` significa alcance total de fazendas. */
+  fazendas: string[] | null;
+}
+
+/** Payload de `POST /api/auth/login` (sem o token, guardado em cookie HttpOnly). */
+export interface LoginResultado {
+  usuario: UsuarioSessao;
+  cookie: string;
+}
+
+export interface MensagemOperacao {
+  mensagem: string;
+}
+
+export interface RecuperarSenhaResultado {
+  mensagem: string;
+  /** Exposto apenas em desenvolvimento (flag do backend). */
+  token: string | null;
+}
+
+export interface RedefinirSenhaResultado {
+  mensagem: string;
+  usuario: UsuarioSessao;
+}
+
+/* ------------------------------------------------------------------ */
+/* Usuarios, papeis e vinculos                                         */
+/* ------------------------------------------------------------------ */
+
+export interface Papel {
+  codigo: string;
+  nome: string;
+  nivel: number;
+  escopo: string;
+  descricao: string;
+  permissoes: string[];
+}
+
+export interface VinculoFazenda {
+  id: UUID;
+  fazenda_id: UUID;
+  fazenda_nome: string;
+  papel: string;
+  ativo?: boolean;
+}
+
+export interface Usuario {
+  id: UUID;
+  nome: string;
+  email: string;
+  ativo: boolean;
+  deve_trocar_senha: boolean;
+  ultimo_login_em: string | null;
+  created_at: string | null;
+  papel: string | null;
+  papel_nome: string | null;
+  escopo_total_fazendas: boolean;
+  eh_admin_plataforma: boolean;
+  fazendas: VinculoFazenda[];
+}
+
+/* ------------------------------------------------------------------ */
+/* Atribuicoes de inspecao                                             */
+/* ------------------------------------------------------------------ */
+
+export interface AtribuicaoInspecao {
+  id: UUID;
+  organizacao_id: UUID;
+  lote_id: UUID;
+  responsavel_id: UUID;
+  responsavel_nome: string | null;
+  atribuida_por_id: UUID;
+  atribuida_por_nome: string | null;
+  status: string;
+  prazo: string | null;
+  conclusao_em: string | null;
+  inspecao_id: UUID | null;
+  observacoes: string | null;
+  created_at: string | null;
+}
+
+/** Payload de `GET /api/atribuicoes/responsaveis`. */
+export interface ResponsavelAtribuicao {
+  id: UUID;
+  nome: string;
+  email: string;
+  papel: string;
+  escopo_total_fazendas: boolean;
+  fazendas: { fazenda_id: UUID; fazenda_nome: string }[];
+}
+
+/* ------------------------------------------------------------------ */
 /* Dashboard                                                           */
 /* ------------------------------------------------------------------ */
 
