@@ -3,11 +3,34 @@
 Contrato canonico da API do backend (`backend/`). O frontend **deve** consumir
 exatamente este contrato.
 
-- **Base URL**: `http://localhost:5000/api` (producao: `NEXT_PUBLIC_API_URL` + `/api`)
+- **Base URL**: `http://localhost:5000/api` (producao: `BACKEND_URL` + `/api`)
 - **Formato**: JSON (UTF-8)
-- **Autenticacao**: nao ha autenticacao nesta versao (Fase 6 - ver
-  `docs/DEVELOPMENT_PROGRESS.md`). Nao envie cabecalhos de autenticacao.
+- **Autenticacao**: `Authorization: Bearer <token>` (o token vem do login e e
+  guardado em cookie `HttpOnly` pelo BFF do frontend).
+- **Organizacao ativa**: header `X-Organizacao-Id: <uuid>` (obrigatorio para
+  as rotas de negocio; o administrador da plataforma escolhe o tenant por ele).
 - **Health check**: `GET /health` (fora do prefixo `/api`)
+
+## Autenticacao e cabecalhos
+
+| Cabecalho | Quando | Descricao |
+|---|---|---|
+| `Authorization: Bearer <token>` | todas as rotas autenticadas | Token opaco emitido por `POST /api/auth/login` |
+| `X-Organizacao-Id: <uuid>` | rotas de negocio | Organizacao (tenant) ativa da requisicao |
+| `Cookie: exportacate_sessao=<token>` | acesso direto a API | Atalho para o `Bearer` (curl, Swagger, integracoes) |
+
+Regras:
+
+- **Todas** as rotas de negocio exigem sessao valida **e** organizacao ativa.
+  Sem credencial => `401`; sem permissao => `403`; sem organizacao ativa =>
+  `403`.
+- O header `X-Organizacao-Id` **nao** troca o tenant de um usuario: se a
+  organizacao informada nao for a que ele pertence, a resposta e `403`. O
+  administrador da plataforma e a unica excecao (escolhe qualquer tenant).
+- O payload **nunca** escolhe o tenant: `organizacao_id` e campo desconhecido
+  em todos os recursos de negocio (`400 VALIDATION_ERROR`).
+- Recursos de outra organizacao respondem `404` (e nao `403`): a resposta nao
+  revela a existencia de dados alheios.
 
 ## Envelope de resposta
 
@@ -43,9 +66,9 @@ Erro:
 | `error.code` | HTTP | Quando ocorre |
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | Payload invalido (campo obrigatorio, formato, valor fora do intervalo) |
-| `UNAUTHORIZED` | 401 | Sem credenciais (fase futura de autenticacao) |
-| `FORBIDDEN` | 403 | Operacao nao permitida |
-| `NOT_FOUND` | 404 | Entidade inexistente (tambem para rota inexistente) |
+| `UNAUTHORIZED` | 401 | Sessao ausente, invalida, expirada ou revogada |
+| `FORBIDDEN` | 403 | Operacao nao permitida (permissao insuficiente, tenant invalido, autoelevacao) |
+| `NOT_FOUND` | 404 | Entidade inexistente (tambem para rota inexistente **e** para recurso de outro tenant) |
 | `CONFLICT` | 409 | Unicidade violada ou conflito de estado |
 | `BUSINESS_RULE_ERROR` | 422 | Regra de negocio violada (ex.: embalar lote reprovado) |
 | `INTERNAL_SERVER_ERROR` | 500 | Erro inesperado (detalhes ficam no log, nunca na resposta) |
@@ -111,6 +134,233 @@ Whitelists de ordenacao por recurso:
   `CERTIFICADO_FITOSSANITARIO`, `INVOICE`, `NOTA_FISCAL`.
 - `status_qualidade` de um lote: `APROVADO`, `REPROVADO` ou `NAO_INSPECIONADO`
   (derivado da inspecao mais recente).
+
+## Autenticacao — `/api/auth`
+
+| Metodo | Rota | Auth | Descricao |
+|---|---|---|---|
+| POST | `/api/auth/login` | - | Autentica. Body: `email`, `senha` |
+| POST | `/api/auth/logout` | Bearer | Revoga a sessao corrente |
+| GET | `/api/auth/me` | Bearer | Dados do usuario, permissoes e organizacao ativa |
+| POST | `/api/auth/senha` | Bearer | Troca de senha. Body: `senha_atual`, `nova_senha` |
+| POST | `/api/auth/recuperar-senha` | - | Solicita recuperacao. Body: `email` |
+| POST | `/api/auth/redefinir-senha` | - | Redefine a senha. Body: `token`, `nova_senha` |
+
+`POST /api/auth/login` (=> `201`) responde:
+
+```json
+{
+  "data": {
+    "token": "opaque-token",
+    "usuario": {
+      "id": "...",
+      "nome": "Administrador",
+      "email": "admin@exemplo.com",
+      "ativo": true,
+      "deve_trocar_senha": false,
+      "ultimo_login_em": "2026-11-29T12:00:00+00:00"
+    },
+    "cookie": "exportacate_sessao"
+  }
+}
+```
+
+O token e devolvido **uma unica vez** (no login). Nenhum endpoint posterior o
+devolve: o frontend o guarda em cookie `HttpOnly`.
+
+`GET /api/auth/me` responde:
+
+```json
+{
+  "data": {
+    "usuario": {
+      "id": "...",
+      "nome": "Administrador",
+      "email": "admin@exemplo.com",
+      "deve_trocar_senha": false,
+      "ultimo_login_em": "2026-11-29T12:00:00+00:00"
+    },
+    "organizacao_ativa": { "id": "...", "nome": "Exportacate Comercio", "slug": "exportacate-demo" },
+    "organizacoes": [ { "id": "...", "nome": "...", "slug": "..." } ],
+    "eh_admin_plataforma": false,
+    "permissoes": [ "clientes:ler", "fazendas:gerenciar", "..." ],
+    "fazendas": null
+  }
+}
+```
+
+- `organizacao_ativa` e `null` para o administrador da plataforma que ainda
+  nao escolheu um tenant.
+- `fazendas` e `null` quando o usuario tem **alcance total** de fazendas
+  (`ADMIN_ORGANIZACAO`/`GERENTE`); caso contrario, e a lista de ids das
+  fazendas autorizadas (vazia quando nao ha nenhuma).
+
+Regras:
+
+- E-mail inexistente, senha errada e conta inativa produzem a **mesma**
+  resposta (`401`, “E-mail ou senha invalidos.”) — sem enumeracao de contas.
+- A senha minima e de 8 caracteres e nao pode ser trivial (`12345678`,
+  `password`, `senha123`, `exportacate`): `400 VALIDATION_ERROR`.
+- A troca de senha exige a senha atual (`401` se errada), precisa ser diferente
+  da atual (`400`) e **revoga todas as sessoes** do usuario (inclusive a
+  atual): o frontend faz um novo login depois da troca.
+- A recuperacao de senha responde **sempre** a mesma mensagem; o campo `token`
+  vem preenchido **apenas** quando a flag `EXPOR_TOKEN_RECUPERACAO` esta ligada
+  (apenas em `TestingConfig` e desenvolvimento) — em producao ele seria
+  enviado por e-mail e nunca exposto.
+- O token de recuperacao e de uso unico e vale por 2 horas (`401` depois).
+- **Troca de senha obrigatoria**: enquanto `deve_trocar_senha` for `true`, as
+  rotas de **negocio** respondem `403` com
+  `details.deve_trocar_senha = true`. Ficam disponiveis apenas
+  `GET /api/auth/me` e `POST /api/auth/senha`.
+
+## Usuarios e vinculos — `/api/usuarios`
+
+| Metodo | Rota | Permissao | Descricao |
+|---|---|---|---|
+| GET | `/api/usuarios` | `usuarios:ler` | Lista paginada. Filtros: `q`, `ativo` |
+| GET | `/api/usuarios/papeis` | `usuarios:ler` | Catalogo de papeis do RBAC |
+| POST | `/api/usuarios` | `usuarios:gerenciar` | Cria. Body: `nome`, `email`, `senha`, `papel` |
+| GET | `/api/usuarios/{id}` | `usuarios:ler` | Detalhe (inclui `fazendas[]`) |
+| PUT | `/api/usuarios/{id}` | `usuarios:gerenciar` | Atualiza. Body: `nome?`, `email?`, `ativo?`, `papel?` |
+| DELETE | `/api/usuarios/{id}` | `usuarios:gerenciar` | Desativa o vinculo **na organizacao ativa** e revoga as sessoes dela |
+| PUT | `/api/usuarios/{id}/senha` | `usuarios:gerenciar` **+ `ADMIN_ORGANIZACAO`** | Redefine a senha. Body: `senha` |
+| GET | `/api/usuarios/{id}/fazendas` | `usuarios:ler` | Vinculos de fazenda |
+| POST | `/api/usuarios/{id}/fazendas` | `usuarios:gerenciar` | Vincula fazenda. Body: `fazenda_id`, `papel` |
+| DELETE | `/api/usuarios/{id}/fazendas/{fazenda_id}` | `usuarios:gerenciar` | Remove o vinculo |
+
+Payload de um usuario:
+
+```json
+{
+  "id": "...",
+  "nome": "Ana Ribeiro",
+  "email": "ana@exemplo.com",
+  "ativo": true,
+  "deve_trocar_senha": true,
+  "ultimo_login_em": null,
+  "created_at": "2026-11-29T12:00:00+00:00",
+  "papel": "FUNCIONARIO",
+  "papel_nome": "Funcionario",
+  "escopo_total_fazendas": false,
+  "eh_admin_plataforma": false,
+  "fazendas": [ { "id": "...", "fazenda_id": "...", "fazenda_nome": "Fazenda Vale Verde", "papel": "INSPETOR" } ]
+}
+```
+
+Papeis de organizacao: `ADMIN_ORGANIZACAO`, `GERENTE`, `FUNCIONARIO`.
+Papeis de fazenda: `GERENTE_FAZENDA`, `OPERADOR`, `INSPETOR`.
+
+Regras:
+
+- As rotas operam **apenas** sobre a organizacao ativa: um administrador de uma
+  organizacao nunca enxerga (nem gerencia) usuarios de outra (`404`).
+- **Anti-escalacao**: somente quem ja e `ADMIN_ORGANIZACAO` (ou o
+  administrador da plataforma) pode criar ou conceder o papel
+  `ADMIN_ORGANIZACAO` — inclusive a si mesmo (`403`).
+- Um vinculo de fazenda concede **apenas** permissoes de escopo FAZENDA; ele
+  nunca concede poderes de organizacao (usuarios, pedidos, pagamentos,
+  documentos...). A fazenda informada precisa pertencer a organizacao ativa
+  (`404`).
+- A organizacao nao pode ficar sem administrador ativo: desativar (ou rebaixar)
+  o unico `ADMIN_ORGANIZACAO` devolve `409`. Rebaixar um administrador exige
+  que quem age seja `ADMIN_ORGANIZACAO` (`403`).
+- Ao criar um usuario, a senha e **obrigatoria** e o usuario nasce com
+  `deve_trocar_senha = true`.
+- Nao existe rota que crie o vinculo de administrador da **plataforma**: ele e
+  criado apenas pela CLI (`python -m app.cli admin-plataforma`).
+- **A senha e uma credencial global** (tabela `usuario`): a mesma senha vale
+  em todas as organizacoes do usuario. Por isso:
+  - somente o `ADMIN_ORGANIZACAO` (ou o administrador da plataforma) redefine
+    a senha de **terceiros** — um `GERENTE` recebe `403`;
+  - a redefinicao e recusada (`409`) quando o alvo participa de **outra**
+    organizacao ativa: a credencial nao pode ser isolada por tenant.
+- **A desativacao e por organizacao**: `DELETE /api/usuarios/{id}` desativa o
+  vinculo (e os vinculos de fazenda) **na organizacao ativa** e revoga apenas
+  as sessoes abertas nela. Um usuario compartilhado entre tenants continua
+  usando as demais organizacoes. O flag global `usuario.ativo` so e desligado
+  quando o usuario nao participa de nenhuma outra organizacao.
+- O e-mail e unico **sem distincao de caixa** (`Ana@x.com` = `ana@x.com`).
+
+## Organizacoes (plataforma) — `/api/organizacoes`
+
+| Metodo | Rota | Permissao | Descricao |
+|---|---|---|---|
+| GET | `/api/organizacoes` | vinculo de plataforma | Lista as organizacoes cadastradas |
+
+Restrito ao administrador da plataforma: o administrador de uma organizacao
+recebe `403`.
+
+Esta rota **nao exige organizacao ativa** — e justamente ela que permite ao
+administrador da plataforma escolher o tenant (header `X-Organizacao-Id`) com
+que vai operar. As rotas de negocio, sim, exigem o tenant escolhido (`403`
+sem ele).
+
+## Atribuicao de inspecao — `/api/atribuicoes`
+
+| Metodo | Rota | Permissao | Descricao |
+|---|---|---|---|
+| GET | `/api/atribuicoes` | `atribuicoes:ler` | Lista paginada. Filtros: `lote_id`, `responsavel_id`, `status` |
+| GET | `/api/atribuicoes/responsaveis` | `inspecoes:atribuir` | Usuarios elegiveis como responsavel. Filtro opcional `lote_id` |
+| POST | `/api/atribuicoes` | `inspecoes:atribuir` | Cria. Body: `lote_id`, `responsavel_id`, `prazo?`, `observacoes?` |
+| GET | `/api/atribuicoes/{id}` | `atribuicoes:ler` | Detalhe |
+| POST | `/api/atribuicoes/{id}/concluir` | `atribuicoes:concluir` | Conclui. Body: `inspecao_id?` |
+| POST | `/api/atribuicoes/{id}/cancelar` | `inspecoes:atribuir` | Cancela. Body: `motivo?` |
+
+Payload:
+
+```json
+{
+  "id": "...",
+  "organizacao_id": "...",
+  "lote_id": "...",
+  "responsavel_id": "...",
+  "responsavel_nome": "Ana Ribeiro",
+  "atribuida_por_id": "...",
+  "atribuida_por_nome": "Administrador",
+  "status": "PENDENTE",
+  "prazo": "2026-12-01",
+  "conclusao_em": null,
+  "inspecao_id": null,
+  "observacoes": null,
+  "created_at": "2026-11-29T12:00:00+00:00"
+}
+```
+
+Regras:
+
+- O responsavel precisa pertencer a organizacao do lote (`403`) e, quando nao
+  tem alcance total de fazendas, ter vinculo com a fazenda do lote (`403`).
+- Ja existe uma atribuicao do mesmo lote para o mesmo responsavel => `409`.
+- Somente o responsavel (ou quem tem `inspecoes:gerenciar`) conclui a
+  atribuicao; uma atribuicao ja concluida ou cancelada => `409`.
+- `prazo` e uma data no formato `YYYY-MM-DD`; data invalida => `400`.
+- A inspecao informada em `concluir` precisa pertencer ao **mesmo lote** da
+  atribuicao (`400` caso contrario).
+- Status possiveis: `PENDENTE`, `CONCLUIDA`, `CANCELADA`.
+
+`GET /api/atribuicoes/responsaveis` devolve os usuarios que podem receber a
+tarefa — por isso **nao** exige `usuarios:ler` (quem atribui nem sempre pode
+gerenciar usuarios). O payload e **minimo** e **nao** inclui o e-mail (evita
+expor dados de contato de quem nao administra usuarios):
+
+```json
+{
+  "data": [
+    {
+      "id": "...",
+      "nome": "Ana Ribeiro",
+      "papel": "FUNCIONARIO",
+      "escopo_total_fazendas": false,
+      "fazendas": [ { "fazenda_id": "...", "fazenda_nome": "Fazenda Vale Verde" } ]
+    }
+  ]
+}
+```
+
+Com `lote_id`, entram apenas quem tem alcance total de fazendas ou vinculo
+ativo com a fazenda daquele lote. Sem o filtro, entram quem tem alcance total
+ou pelo menos um vinculo de fazenda ativo.
 
 ## Fazenda — `/api/fazendas`
 
@@ -443,3 +693,31 @@ aberto (pendentes + atrasados).
 
 O campo `atrasado` de cada item e o `dias_atraso` seguem o mesmo criterio
 canonico acima; `dias_atraso` e `0` para pagamentos que nao estao atrasados.
+
+## Permissoes por rota (matriz RBAC)
+
+A matriz completa papel → permissoes vive em `backend/app/auth/permissions.py`
+(fonte de verdade, versionada em codigo). A tabela abaixo e o resumo por rota.
+
+| Recurso | Leitura | Escrita |
+|---|---|---|
+| `/api/fazendas` | `fazendas:ler` | `fazendas:gerenciar` |
+| `/api/pomares` | `pomares:ler` | `pomares:gerenciar` |
+| `/api/lotes` | `lotes:ler` | `lotes:gerenciar` |
+| `/api/inspecoes` | `inspecoes:ler` | `inspecoes:registrar` (criar) / `inspecoes:gerenciar` (editar, excluir) |
+| `/api/atribuicoes` | `atribuicoes:ler` | `inspecoes:atribuir` (criar/cancelar) / `atribuicoes:concluir` (concluir) |
+| `/api/embalagens` | `embalagens:ler` | `embalagens:gerenciar` |
+| `/api/embarques` | `embarques:ler` | `embarques:gerenciar` |
+| `/api/documentos` | `documentos:ler` | `documentos:gerenciar` |
+| `/api/clientes` | `clientes:ler` | `clientes:gerenciar` |
+| `/api/pedidos` | `pedidos:ler` | `pedidos:gerenciar` |
+| `/api/pagamentos` | `pagamentos:ler` | `pagamentos:gerenciar` |
+| `/api/funcionarios` | `funcionarios:ler` | `funcionarios:gerenciar` |
+| `/api/usuarios` | `usuarios:ler` | `usuarios:gerenciar` (a redefinicao de senha exige **tambem** `ADMIN_ORGANIZACAO`) |
+| `/api/dashboard` | `dashboard:ler` | - |
+| `/api/organizacoes` | vinculo de plataforma (sem tenant ativo) | - |
+
+Escopo de fazenda (aplicado a `fazendas`, `pomares`, `lotes`, `inspecoes` e
+`atribuicoes`): o usuario com papel de organizacao `ADMIN_ORGANIZACAO` ou
+`GERENTE` ve todas as fazendas da organizacao; os demais veem **apenas** as
+fazendas vinculadas (`UsuarioFazenda`).

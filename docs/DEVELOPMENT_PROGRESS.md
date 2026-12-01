@@ -4,7 +4,10 @@ Registro vivo do trabalho. Atualizado a cada ciclo de implementacao.
 
 **Projeto**: Exportacate — gestão da exportação de abacates
 **Stack**: Flask 3 + SQLAlchemy 2 + Flask-Migrate (Python 3.11, Poetry) / Next.js 14 + React 18 + TS + Tailwind
-**Ultima atualizacao**: 2026-11-28
+**Ultima atualizacao**: 2026-11-30
+
+> O relatório consolidado da entrega de multi-tenancy, RBAC e segurança está em
+> [`RELATORIO_FINAL.md`](RELATORIO_FINAL.md).
 
 ---
 
@@ -13,14 +16,14 @@ Registro vivo do trabalho. Atualizado a cada ciclo de implementacao.
 | Fase | Status | Observacao |
 |---|---|---|
 | 0. Auditoria e preparacao | **Concluida** | Auditoria completa, 6 subagentes criados e reconhecidos |
-| 1. Banco de dados | **Concluida** | Revisao de schema concluida + revision Alembic aditiva `b7d3f9c21a04` validada (upgrade/downgrade/upgrade, 0 drift); PostgreSQL real segue bloqueado (B1) |
-| 2. Backend (APIs REST) | **Concluida** | 78 rotas em `/api` para as 11 entidades + dashboard |
+| 1. Banco de dados | **Concluida** | Revisao de schema concluida + revisions Alembic `b7d3f9c21a04` e `f3c8a1d27b40` (multi-tenancy + RBAC) validadas (upgrade/downgrade/upgrade, 0 drift); PostgreSQL real segue bloqueado (B1) |
+| 2. Backend (APIs REST) | **Concluida** | 106 rotas em `/api` para as 11 entidades + dashboard + autenticacao + usuarios |
 | 3. Regras de negocio | **Concluida** | Regras implementadas nos servicos e documentadas em `docs/API.md` |
-| 4. Frontend | **Concluida** | 12 telas (dashboard + 11 listagens) com CRUD, filtros e paginacao |
-| 5. Integracao | **Concluida** | Frontend consome a API real; nenhum dado ficticio exibido como real |
-| 6. Seguranca/autenticacao | Decisao registrada | Autenticacao fora do escopo (ver secao 6); endurecimento de API aplicado |
+| 4. Frontend | **Concluida** | 19 telas (acesso, dashboard, 12 listagens, atribuicoes e administracao de usuarios) com CRUD, filtros e paginacao |
+| 5. Integracao | **Concluida** | Frontend consome a API real atraves do BFF; nenhum dado ficticio exibido como real |
+| 6. Seguranca/autenticacao | **Concluida** | Autenticacao, RBAC em 3 niveis e multi-tenancy implementados; 8 achados da revisao final corrigidos (ver secao 7.3.1) |
 | 7. Dashboard e relatorios | **Concluida** | 5 endpoints de dashboard sobre agregacoes reais do banco |
-| 8. Qualidade | **Concluida** | 326 testes (92% de cobertura), lint/format/typecheck/build verdes; tres rodadas de revisao independente (15 + 14 + 8 achados), todos corrigidos |
+| 8. Qualidade | **Concluida** | 439 testes, lint/format/typecheck/build verdes; tres rodadas de revisao independente (15 + 14 + 8 achados) e uma revisao final de seguranca (8 achados), todos corrigidos |
 
 ---
 
@@ -209,7 +212,8 @@ Achados e decisoes:
 | Funcionario | `funcionario_service.py` | `/api/funcionarios` (+ `inspecoes`, `embarques`) |
 | Dashboard | `dashboard_service.py` | `/api/dashboard/{resumo,producao,pedidos,embarques,pagamentos}` |
 
-**Total: 78 rotas** registradas sob `/api`.
+**Total: 78 rotas** registradas sob `/api` (na entrega original; a Fase 6
+elevou para **106** — ver secao 7).
 
 ### Contrato da API
 
@@ -374,25 +378,116 @@ confirmacao de exclusao e estados de carregamento/vazio/erro.
 
 ---
 
-## 7. Fase 6 — Seguranca e autenticacao (decisao em aberto)
+## 7. Fase 6 — Seguranca, autenticacao, RBAC e multi-tenancy (concluida)
 
-O `docs/miniworld.md` descreve **funcionarios** com cargo (`INSPECTOR`,
-`RESPONSAVEL_EMBARQUE`), mas **nao define papeis de acesso ao sistema** nem
-exige login. Implementar JWT + senha sem especificacao seria inventar requisito.
+A autenticacao entrou no escopo e foi implementada por completo.
 
-Decisao: **nao implementar autenticacao nesta entrega**; o sistema opera como
-API de uso interno. O que foi feito para reduzir risco:
+### 7.1 Decisoes de arquitetura (4 aprovadas)
 
-- CORS com whitelist de origens (`FRONTEND_URL`), nao `*`.
-- `SECRET_KEY` obrigatoria em producao (validacao ja existente).
-- Validacao de payload **no backend** (frontend nao e fronteira de confianca);
-  campos desconhecidos sao rejeitados (`reject_unknown`).
-- Sem exposicao de stack trace/SQL nas respostas de erro (detalhe so no log).
-- `SQLALCHEMY_ECHO` desligado por padrao.
+| # | Decisao | Justificativa |
+|---|---|---|
+| 1 | **BFF (Route Handler do Next.js) + cookie `HttpOnly`** com token opaco revogavel no banco (hash SHA-256) | O JavaScript do navegador nunca ve o token; a revogacao e imediata (logout, desativacao, troca de senha), ao contrario de um JWT autocontido |
+| 2 | **Backend mantem contrato REST puro** (`Authorization: Bearer`), sem dependencia de Supabase/JWT | O backend continua utilizavel por curl, Swagger e integracoes |
+| 3 | **Tenant desnormalizado** (`organizacao_id` nas 13 tabelas de negocio) + **FKs compostas** `(id, organizacao_id)` | Filtrar por tenant sem juncao; o **banco** recusa vinculos entre organizacoes |
+| 4 | **Matriz papel → permissoes em codigo** (`app/auth/permissions.py`); tabela `papel` e so catalogo | O modelo de acesso fica versionado, revisavel e testavel |
 
-Pendente de decisao do produto: se autenticacao entrar no escopo, o caminho
-recomendado e JWT com hash de senha (werkzeug), papeis derivados de
-`Funcionario.cargo` + um novo cargo `ADMIN`.
+### 7.2 O que foi entregue
+
+**Identidade e tenancy (8 tabelas novas):** `organizacao`, `papel`, `usuario`,
+`usuario_organizacao`, `usuario_fazenda`, `usuario_plataforma`, `sessao` e
+`inspecao_atribuicao`.
+
+**Nucleo de seguranca** (`backend/app/auth/`): `permissions.py` (matriz),
+`senhas.py` (scrypt + SHA-256), `sessoes.py` (emissao/revogacao),
+`contexto.py` (`ContextoAcesso`), `escopo.py` (filtro de tenant e de fazenda),
+`http.py` (token, organizacao ativa), `decorators.py`
+(`@autenticado`, `@requer_permissao`).
+
+**RBAC em 3 niveis:** `ADMIN_PLATAFORMA` (tabela separada, criada **apenas**
+pela CLI), `ADMIN_ORGANIZACAO` / `GERENTE` / `FUNCIONARIO` (organizacao) e
+`GERENTE_FAZENDA` / `OPERADOR` / `INSPETOR` (fazenda). Todas as 106 rotas de
+negocio exigem sessao + organizacao ativa + permissao.
+
+**Regras de controle de acesso:**
+
+- O payload **nunca** escolhe o tenant (`organizacao_id` e campo desconhecido).
+- Recurso de outra organizacao responde `404` (nao `403`).
+- Um vinculo de fazenda concede **apenas** permissoes de escopo FAZENDA — ele
+  nunca amplia os poderes de organizacao.
+- Anti-escalacao: so quem **ja** e `ADMIN_ORGANIZACAO` (ou o admin da
+  plataforma) concede `ADMIN_ORGANIZACAO`.
+- Autoelevacao a administrador da plataforma e imposible por HTTP (a tabela
+  `usuario_plataforma` so e alimentada pela CLI).
+- A organizacao nao pode ficar sem administrador ativo (`409`).
+
+**CLI de bootstrap** (`backend/app/cli.py`, `python -m app.cli`): subcomandos
+`admin-plataforma`, `admin-organizacao`, `usuario-organizacao`, `organizacao` e
+`organizacoes`. Sem senha padrao no repositorio: a CLI **gera** uma senha
+aleatoria e a exibe **uma unica vez**; todo usuario nasce com troca de senha
+obrigatoria; as operacoes sao idempotentes.
+
+**Frontend:** BFF (`app/api/[...path]/route.ts`) com cookie `HttpOnly`
+`SameSite=Lax`, header anti-CSRF `X-Requested-With`, `AuthContext` com
+permissoes e organizacao ativa, `middleware.ts` protegendo as rotas, menu do
+`AppShell` filtrado por permissao e telas de login, primeiro acesso e
+recuperacao de senha.
+
+### 7.3 Bugs criticos encontrados e corrigidos
+
+| # | Bug | Impacto | Correcao |
+|---|---|---|---|
+| 1 | Lambda com argumento padrao no `with_loader_criteria` | O SQLAlchemy reutilizava o SQL compilado de outro tenant — **vazamento de dados entre organizacoes** | Tenant capturado por **fechamento** |
+| 2 | O ORM entrega um *proxy* (`_WrapUserEntity`) ao criterio | `model is Fazenda` falhava: **HTTP 500** em todo usuario com alcance restrito | Factories `criterio_organizacao` / `criterio_fazenda` capturam a **classe** |
+| 3 | `ContextoAcesso` nao era limpo entre requisicoes | Uma requisicao anonima herdava o contexto da anterior | `before_request` chama `limpar_contexto()` antes de `carregar_contexto()` |
+| 4 | `BaseService.contexto()` colidia com o contexto de acesso | Quebrava os servicos derivados | Renomeado para `BaseService.contexto_acesso()` |
+| 5 | `NameError` em `UsuarioService.desativar` | 500 ao desativar usuario | Corrigido |
+| 6 | `PUT /api/usuarios/<id>` permitia **autoelevacao** a `ADMIN_ORGANIZACAO` | Escalada de privilegio | A verificacao olha o papel **atual** do vinculo, nao o id |
+| 7 | `POST /api/usuarios` permitia a um `GERENTE` criar `ADMIN_ORGANIZACAO` | Escalada de privilegio | Exigido `ADMIN_ORGANIZACAO` (ou admin da plataforma) |
+| 8 | Admin da plataforma nao conseguia escolher o tenant | Sem acesso a nenhuma organizacao | `resolver_contexto` aceita qualquer organizacao ativa para o admin da plataforma |
+| 9 | `fazendas: []` vs `None` em `/auth/me` | Ambiguidade entre "sem fazendas" e "todas" | `None` = todas; `[]` = nenhuma |
+| 10 | `prazo` da atribuicao chegava como texto JSON | **400** em toda criacao de atribuicao com prazo | Parser de data ISO no servico |
+| 11 | Leitura de `contexto.organizacao.id` com o objeto expirado | Um **SELECT extra** em cada operacao + reentrada no hook `do_orm_execute` | Id lido do mapa de identidade (`inspect(obj).identity`) |
+| 12 | Vinculo de fazenda concedia permissoes de organizacao | O escopo de fazenda virava inutil | Vinculo concede **apenas** o conjunto `PERMISSOES_FAZENDA` |
+
+### 7.3.1 Achados da revisao final de seguranca (corrigidos)
+
+A revisao independente final (subagente `code-reviewer`) encontrou **8 defeitos
+reais** na implementacao de multi-tenancy. Todos foram corrigidos e ganharam
+teste de regressao em `backend/tests/test_seguranca_revisao.py` (14 testes),
+verificado **revertendo cada correcao** (o teste falha com o bug e passa com o
+fix).
+
+| # | Severidade | Bug | Impacto | Correcao |
+|---|---|---|---|---|
+| S1 | **Critico** | `PUT /api/usuarios/<id>/senha` nao exigia `ADMIN_ORGANIZACAO` | Um `GERENTE` tomava conta da conta de um administrador da propria org | Exigido `ADMIN_ORGANIZACAO` (ou admin da plataforma) para redefinir senha de terceiros |
+| S2 | **Critico** | A senha e uma credencial **global** (tabela `usuario`) | Um admin do tenant A redefinia a senha de um usuario compartilhado e **tomava conta dele no tenant B** | Redefinicao recusada (`409`) quando o alvo participa de outra organizacao ativa |
+| S3 | **Alto** | `DELETE /api/usuarios/<id>` desligava `usuario.ativo` (global) | Escrita cross-tenant: derrubava o acesso do usuario nos **outros** tenants | Desativacao passa a ser **por organizacao** (vinculo + vinculos de fazenda) |
+| S4 | **Alto** | Revogacao de sessao era global | Um tenant derrumbava as sessoes do usuario nos outros tenants | `revogar_sessoes_do_usuario(..., organizacao_id=...)` — revogacao escopada |
+| S5 | **Alto** | Rebaixar o **unico** `ADMIN_ORGANIZACAO` nao era bloqueado | Organizacao ficava sem administrador (lockout); um `GERENTE` ainda podia rebaixar o admin | `_impedir_rebaixar_ultimo_admin()` + rebaixar admin exige `ADMIN_ORGANIZACAO` |
+| S6 | **Medio** | `GET /api/organizacoes` exigia organizacao ativa | O admin da plataforma nao conseguia **escolher** o tenant (deadlock) | A rota usa `@autenticado` + `_exigir_admin_plataforma()` (sem tenant) |
+| S7 | **Medio** | `deve_trocar_senha` nao era exigida pela API | O usuario podia usar o sistema sem trocar a senha | `requer_permissao` bloqueia as rotas de negocio (`403` + `details.deve_trocar_senha`) |
+| S8 | **Medio** | `/api/atribuicoes/responsaveis` expunha o e-mail de todos os usuarios do tenant | Enumeracao de dados de contato para quem nao administra usuarios | Payload minimo: `id`, `nome`, `papel`, `fazendas` (sem e-mail) |
+
+Achados adicionais tratados na mesma ronda:
+
+- **Produto cartesiano** em `status_qualidade_por_lote` (o filtro de
+  organizacao era aplicado fora da subquery) — movido para dentro.
+- **`filtro_organizacao()` falhava aberto** (devolvia `true()` sem contexto):
+  agora levanta `AuthorizationError` (*fail closed*).
+- **Normalizacao de e-mail inconsistente**: login e unicidade passam a
+  comparar com `lower()`.
+- **Path traversal no BFF**: o proxy rejeita segmentos `..`, `%2f` e valida que
+  a URL normalizada continua sob `/api/`.
+- A sessao agora registra a organizacao com que esta sendo usada
+  (`sessao.organizacao_ativa_id`), o que torna a revogacao escopada confiavel.
+
+### 7.4 Decisao de produto pendente
+
+**RLS (Row Level Security)** foi analisado e **decidido como nao ativado agora**:
+o role `postgres` do Supabase tem `BYPASSRLS`, ou seja, as politicas nao se
+aplicariam — ativar daria falsa sensacao de isolamento. O isolamento atual
+(aplicacao + FKs compostas) funciona; o RLS fica como camada futura, junto com
+um role de aplicacao sem `BYPASSRLS`.
 
 ---
 
@@ -452,8 +547,20 @@ pagos` nos dois endpoints (`/resumo` e `/pagamentos`) — ver secao 9 e
 | 2026-11-28 | `poetry run ruff check .` / `black --check .` / `mypy app` | All checks passed / 74 arquivos / no issues in 54 files |
 | 2026-11-28 | `npx tsc --noEmit` + `npm run lint` + `npm run build` (frontend, validacao final) | sem erros / sem avisos / build OK (16 rotas) |
 | 2026-11-28 | Smoke E2E final (migrations + seed 2x + servidor real + 54 verificacoes) | **54/54 OK** — health, dashboard real, CRUD 201/200/204, 400/404/409/415/422, transicoes de pagamento, carga despachada imutavel (todas as escritas), URL segura, paginacao/ordenacao; banco descartavel removido ao final |
+| 2026-11-29 | `poetry run pytest --no-cov` (apos nucleo de seguranca + RBAC + multi-tenancy) | **372 passed** (26 de auth, 25 de RBAC, 14 de isolamento, 12 de CLI) |
+| 2026-11-29 | `poetry run ruff check .` / `black --check .` / `mypy app` | All checks passed / 78 arquivos / no issues in 79 files |
+| 2026-11-29 | `flask db upgrade` (do zero, SQLite descartavel) | OK — `6625e26bd78c` -> `b7d3f9c21a04` -> `f3c8a1d27b40` |
+| 2026-11-30 | Ciclo de migration: `upgrade` -> `compare_metadata` -> `downgrade b7d3f9c21a04` -> `upgrade` -> `downgrade base` -> `upgrade` | **0 drift** em todas as etapas; `PRAGMA foreign_key_check` sem violacoes em todas as etapas |
+| 2026-11-30 | Seed + API sobre o schema migrado | 69 criados + 7 existentes; login com senha errada -> 401; rota de negocio sem token -> 401 |
+| 2026-11-30 | `poetry run pytest --no-cov` (suite completa final) | **425 passed** (161s) |
+| 2026-11-30 | `poetry run ruff check .` / `black --check .` / `mypy app` | All checks passed / 106 arquivos / no issues in 79 files |
+| 2026-11-30 | `npx tsc --noEmit` + `npm run lint` + `npm run build` (frontend) | sem erros / No ESLint warnings or errors / build OK (21 rotas) |
+| 2026-11-30 | Teste de regressao do SELECT extra (organizacao expirada) | **Falha com o bug** (`a organizacao expirada foi recarregada`) e **passa com o fix** — o teste realmente pega o defeito |
+| 2026-11-30 | Revisao final de seguranca (`code-reviewer`) | **8 defeitos reais** encontrados (1 critico cross-tenant, 1 critico intra-tenant, 3 altos, 3 medios) + 5 achados menores — todos corrigidos |
+| 2026-11-30 | Verificacao de cada correcao (revertendo o fix) | Os 14 testes de `test_seguranca_revisao.py` **falham com o bug** e passam com o fix |
+| 2026-11-30 | `poetry run pytest --no-cov` (suite completa final) | **439 passed** |
 
-### Suite de testes (326 testes)
+### Suite de testes (439 testes)
 
 | Arquivo | Testes | Escopo |
 |---|---|---|
@@ -466,26 +573,51 @@ pagos` nos dois endpoints (`/resumo` e `/pagamentos`) — ver secao 9 e
 | `test_api_funcionarios.py` | 24 | Funcionario (CRUD, email unico, troca de cargo, 400/404/409/422) |
 | `test_api_dashboard.py` | 9 | KPIs do dashboard sobre dados reais |
 | `test_api_erros.py` | 7 | Envelope de erro (404, 405, JSON malformado, JSON fora de objeto, Content-Type, 400 de validacao, 500 sem detalhe interno) |
+| `test_api_atribuicoes.py` | 20 | Atribuicoes de inspecao (ciclo de vida, 400/403/404/409, responsaveis elegiveis, isolamento entre tenants) |
+| `test_auth.py` | 26 | Login, logout, sessao, troca e recuperacao de senha, `/auth/me`, expiracao/revogacao |
+| `test_rbac.py` | 25 | Matriz papel -> permissao, anti-escalacao, escopo de fazenda, vinculos |
+| `test_isolamento_tenant.py` | 14 | Isolamento entre organizacoes (aplicacao + FKs compostas), vazamento de contexto, organizacao expirada |
+| `test_cli_bootstrap.py` | 12 | CLI de bootstrap (senha aleatoria, idempotencia, catalogo de papeis, admin da plataforma) |
+| `test_seguranca_revisao.py` | 14 | Regressao dos 8 achados da revisao final de seguranca (senha global, desativacao por org, ultimo admin, lockout do admin de plataforma, troca de senha obrigatoria, e-mail exposto, produto cartesiano, e-mail sem distincao de caixa) |
 | `test_regressao_revisao.py` | 18 | Regressao dos 15 achados da 1a revisao (transicao de pagamento, carga despachada, decimal invalido, status de embarque, atraso canonico, inspecao de lote embalado, N+1 de pedidos, URL segura, `valor_total` em Decimal, config de producao) |
 | `test_regressao_revisao2.py` | 17 | Regressao dos 14 achados da 2a revisao (imutabilidade da carga, teto financeiro, pagamento quitado, `data_pagamento`, filtro de atraso canonico, inspecao em lote embalado, config em tempo de criacao) |
 | `test_regressao_revisao3.py` | 10 | Regressao dos 8 achados da 3a revisao (campos de sub-recurso recusados no `PUT`, inspecao em lote embalado, filtro canonico de pedidos, identidade do dashboard, lote embalado sem aumento/origem) |
-| `test_seed.py` | 19 | seed idempotente/transacional/não destrutivo + ambiguidade + unicidade no banco |
+| `test_seed.py` | 21 | Seed idempotente/transacional/nao destrutivo + ambiguidade + unicidade no banco + organizacao do seed |
 | `test_health.py` | 1 | health check |
 
 Sem `skip`, sem `xfail` residual, sem `sleep`, sem acesso a rede.
+
+> A suite de seguranca (auth, RBAC, isolamento entre tenants, CLI e regressao
+> final) tem **91 testes**; a suite de dominio (CRUD + regressoes) mantem os
+> **348** anteriores.
 
 ---
 
 ## 10. Proximas tarefas prioritarias
 
-1. Validacao em PostgreSQL real (depende de aprovacao humana — bloqueio **B1**):
-   a revision `b7d3f9c21a04` foi validada em SQLite, mas o DDL em PostgreSQL
-   (CHECKs, UNIQUE, FKs `RESTRICT` e indices) so foi conferido por inspecao.
-2. Decisao de produto sobre autenticacao (Fase 6) — ver secao 7.
-3. Decisao sobre autenticacao e deploy (Vercel + Render/Railway) com as
-   variaveis de ambiente documentadas.
-4. Commitar as alteracoes (nenhum commit foi criado ate aqui; todo o trabalho
-   esta no *working tree*).
+1. **Aplicar as migrations no PostgreSQL real** (depende de aprovacao humana —
+   bloqueio **B1**). O banco remoto esta na revision `6625e26bd78c` e precisa de
+   `b7d3f9c21a04` + `f3c8a1d27b40`. Validar antes em um banco PostgreSQL
+   descartavel: o caminho de DDL do PostgreSQL (recriacao de tabelas com
+   `ALTER TABLE ... DROP CONSTRAINT`) foi conferido por inspecao, mas so foi
+   **executado** em SQLite.
+2. **Revisar o `DATABASE_URL` do Supabase**: o pooler transacional precisa de
+   `?pgbouncer=true` para o psycopg3 (sem prepared statements), caso contrario
+   ha risco de erro em conexoes persistidas.
+3. **Criar os primeiros administradores em producao** com a CLI
+   (`python -m app.cli admin-plataforma` e `admin-organizacao`) — nao ha senha
+   padrao nem usuario seedado em producao.
+4. **Decidir sobre RLS** como camada futura: exige um role de aplicacao **sem**
+   `BYPASSRLS` (o role `postgres` do Supabase ignora as politicas).
+5. **Commitar as alteracoes** — nada foi commitado ate aqui; todo o trabalho
+   esta no *working tree* da branch `feat/auth-rbac-multitenancy` (a partir de
+   `develop`).
+6. **Deploy**: definir `BACKEND_URL` (Vercel), `FLASK_ENV=production`,
+   `SECRET_KEY`, `DATABASE_URL` e `FRONTEND_URL` (Render/Railway).
+7. **Melhorias futuras (nao bloqueantes)**: e-mail real de recuperacao de senha
+   (hoje o token e devolvido no corpo da resposta, exposto apenas com a flag
+   `EXPOR_TOKEN_RECUPERACAO`), auditoria de acessos, 2FA e notificacoes de
+   atribuicao.
 
 ### Encerramento
 
@@ -493,10 +625,11 @@ Sem `skip`, sem `xfail` residual, sem `sleep`, sem acesso a rede.
 |---|---|
 | 0. Auditoria e preparacao | Concluida |
 | 1. Banco de dados | Concluida (validacao PostgreSQL pendente — B1) |
-| 2. Backend (APIs REST) | Concluida (78 rotas) |
+| 2. Backend (APIs REST) | Concluida (106 rotas) |
 | 3. Regras de negocio | Concluida (documentadas em `docs/API.md`) |
-| 4. Frontend | Concluida (12 telas) |
+| 4. Frontend | Concluida (19 telas) |
 | 5. Integracao | Concluida |
-| 6. Seguranca/autenticacao | Decisao registrada (autenticacao fora do escopo) |
+| 6. Seguranca/autenticacao | Concluida (BFF + sessao revogavel + RBAC em 3 niveis + multi-tenancy) |
 | 7. Dashboard e relatorios | Concluida (5 endpoints) |
-| 8. Qualidade | Concluida (326 testes, 92% de cobertura, tres revisoes independentes com 15 + 14 + 8 achados, todos corrigidos) |
+| 8. Qualidade | Concluida (439 testes, lint/format/typecheck/build verdes, tres revisoes independentes com 15 + 14 + 8 achados e uma revisao final de seguranca com 8 achados, todos corrigidos) |
+| 9. Isolamento por aba | **Concluida** (mapeamento server-side `contexto_aba -> token` no BFF, `sessionStorage` por aba, `X-Contexto-Aba` header, `X-Organizacao-Id` por aba, logout/revogacao isolados, `docs/AUDITORIA_ISOLAMENTO_POR_ABA.md`) |

@@ -1,12 +1,13 @@
 # Revisão de banco de dados — Exportacate
 
-Revisão do schema (11 entidades + 2 tabelas de associação), das regras de
-integridade e das migrations do backend. Data: 2026-11-28.
+Revisão do schema (11 entidades de domínio + 8 entidades de identidade/tenancy
++ 2 tabelas de associação), das regras de integridade e das migrations do
+backend. Data: 2026-11-29.
 
 - Escopo: `backend/app/models/**`, `backend/migrations/**`.
 - Validação: SQLite local (upgrade → downgrade → upgrade), `compare_metadata`
   contra os models e smoke test com seed + API real.
-- Não validado: PostgreSQL real (ver [Bloqueio B1](#bloqueio-b1-postgresql)).
+- Não validado: PostgreSQL real (ver [Bloqueio B1](#5-bloqueio-b1-postgresql)).
 
 ---
 
@@ -22,12 +23,21 @@ A revision `b7d3f9c21a04` fecha essas lacunas **de forma aditiva**: nenhuma
 migration aplicada foi alterada ou removida, e todo `downgrade` volta
 exatamente ao estado anterior.
 
+A revision `f3c8a1d27b40` acrescenta o **multi-tenancy com RBAC**: a coluna
+`organizacao_id` em todas as tabelas de negócio, chaves estrangeiras
+**compostas** que recusam vínculos entre organizações, e as tabelas de
+identidade (`organizacao`, `papel`, `usuario`, `usuario_organizacao`,
+`usuario_fazenda`, `usuario_plataforma`, `sessao`) e a entidade
+`inspecao_atribuicao`.
+
 | Dimensão | Antes | Depois |
 |---|---|---|
 | CHECK constraints | 0 | 15 |
-| UNIQUE de chave natural | parcial (nome de fazenda, e-mail) | + `pomar (fazenda_id, variedade)` |
+| UNIQUE de chave natural | parcial (nome de fazenda, e-mail) | + `pomar (fazenda_id, variedade)` + unicidade por tenant |
 | FKs em tabelas de associação | `CASCADE` (perde histórico) | `RESTRICT` (bloqueia exclusão) |
-| Índices de apoio | 26 | 30 |
+| Índices de apoio | 26 | 30 (+ índices por tenant) |
+| Tabelas de negócio com tenant | 0 | 13 (todas com `organizacao_id`) |
+| FKs compostas `(id, organizacao_id)` | 0 | 1 por relacionamento pai→filho |
 | Drift schema × models | 0 | 0 |
 
 ---
@@ -159,7 +169,160 @@ O contrato JSON não muda: os serializers usam `.value` explicitamente.
 
 ---
 
-## 3. A migration `b7d3f9c21a04`
+## 3. Revisão multi-tenant e RBAC — `f3c8a1d27b40`
+
+### 3.1 Tenant desnormalizado em todas as tabelas de negócio
+
+**Achado:** sem uma marca do tenant, qualquer consulta que esquecesse o filtro
+vazaria dados entre clientes — e o banco não teria como recusar a ligação.
+
+**Decisão:** todas as 13 tabelas de negócio (11 entidades + `lote_embalagem` +
+`embarque_pedido`) têm a coluna `organizacao_id` (`NOT NULL`, FK para
+`organizacao`, indexada). A desnormalização é deliberada: ela permite filtrar
+por tenant em qualquer consulta sem junção e mantém o filtro aplicável às
+agregações em nível *Core* (que não passam pelo ORM).
+
+### 3.2 Chaves estrangeiras compostas
+
+**Achado:** com FKs simples (`pai_id -> pai.id`), o banco aceitaria, por
+exemplo, um `lote_colheita` da organização A apontando para um `pomar` da
+organização B. A aplicação recusaria, mas o banco não.
+
+**Decisão:** todo relacionamento pai→filho dentro do mesmo tenant usa
+`(pai_id, organizacao_id) -> pai(id, organizacao_id)`, com o par
+`(id, organizacao_id)` declarado `UNIQUE` no pai (necessário para a FK
+composta). Nomes no padrão `fk_<tabela>_<pai>_organizacao`.
+
+Exemplo:
+
+| Tabela | Constraint | Colunas |
+|---|---|---|
+| `lote_colheita` | `fk_lote_colheita_pomar_organizacao` | `(pomar_id, organizacao_id)` → `pomar(id, organizacao_id)` |
+| `inspecao_qualidade` | `fk_inspecao_qualidade_lote_organizacao` | `(lote_id, organizacao_id)` → `lote_colheita(id, organizacao_id)` |
+| `usuario_fazenda` | `fk_usuario_fazenda_fazenda_organizacao` | `(fazenda_id, organizacao_id)` → `fazenda(id, organizacao_id)` |
+
+Com isso, o vínculo entre organizações diferentes é **recusado pelo próprio
+banco** (`IntegrityError`), e não apenas pela aplicação.
+
+### 3.3 Tabelas de identidade e tenancy
+
+| Tabela | Papel | Observações |
+|---|---|---|
+| `organizacao` | Raiz do tenant | `slug` único global; `ativo` |
+| `papel` | Catálogo de papéis | Código único; `nivel` (1/2/3) e `escopo` (`PLATAFORMA`/`ORGANIZACAO`/`FAZENDA`) |
+| `usuario` | Conta de login | E-mail único **global**; hash `scrypt`; `ativo`; `deve_trocar_senha` |
+| `usuario_organizacao` | Vínculo de nível organização | `UNIQUE (usuario_id, organizacao_id)` |
+| `usuario_fazenda` | Vínculo de nível fazenda | `UNIQUE (usuario_id, fazenda_id)`; FK composta com a fazenda |
+| `usuario_plataforma` | Vínculo de nível plataforma | `usuario_id` **único** — um usuário, no máximo, um vínculo global |
+| `sessao` | Sessões revogáveis | Guarda apenas o **hash SHA-256** do token; `expira_em`, `revogada_em` |
+| `inspecao_atribuicao` | Tarefa de inspeção | `responsavel_id`, `atribuida_por_id`, `status`, `prazo`, `inspecao_id` |
+
+Decisões de modelagem relevantes:
+
+- **E-mail único global** (e não por organização): a mesma pessoa pode
+  participar de várias organizações, e a conta de login é única.
+- **`usuario_plataforma` separado** de `usuario_organizacao`: é o que impede
+  que um administrador de empresa se autoeleve a administrador global. A
+  tabela é preenchida **apenas** pela CLI.
+- **O token de sessão nunca é gravado em claro**: a tabela guarda o hash
+  SHA-256; a revogação é imediata (`revogada_em`).
+- **`papel` é catálogo, não configuração**: a matriz papel → permissões vive em
+  código (`app/auth/permissions.py`), versionada e testável. A tabela permite
+  desativar um papel sem apagar o histórico de vínculos.
+
+### 3.4 Backfill dos dados legados
+
+**Decisão:** a migration cria uma organização única (`00000000-0000-4000-8000-000000000001`,
+slug `organizacao-legado`) que recebe **todos** os dados existentes, e semeia
+o catálogo de papéis do RBAC com ids determinísticos. Nenhum dado é apagado e
+nenhuma escrita fica sem tenant.
+
+### 3.5 Estratégia de recriação das tabelas
+
+O SQLite não suporta `ALTER TABLE ... ADD CONSTRAINT` nem remover FKs; o
+PostgreSQL, por outro lado, não aceita `DROP TABLE` enquanto outra tabela
+apontar para ela. Por isso a migration usa a estratégia portátil de
+**recriar a tabela**: `CREATE TABLE <tabela>_novo` → `INSERT ... SELECT` →
+`DROP TABLE <tabela>` → `RENAME`. As constraints e os índices são escritos
+manualmente (nada de `reflect`), e no PostgreSQL as FKs simples do schema
+legado são removidas antes de qualquer `DROP TABLE`.
+
+No SQLite, a migration desliga `PRAGMA foreign_keys` durante a recriação e o
+liga no fim — sem isso, o `DROP TABLE` falharia por causa das FKs legadas.
+
+### 3.6 RLS (Row Level Security) — **decidido: não ativar agora**
+
+**Análise:** o *role* `postgres` do Supabase tem `BYPASSRLS`, ou seja, as
+políticas de RLS **não se aplicam** a conexões feitas com ele. Ativar RLS sem
+trocar o role de conexão produziria a falsa sensação de isolamento — as
+políticas existiriam, mas não seriam aplicadas.
+
+**Decisão:** o isolamento é garantido por duas camadas que funcionam hoje
+(aplicação + FKs compostas). O RLS fica como **camada futura** (defesa em
+profundidade), a ser ativada junto com um role de aplicação sem `BYPASSRLS` e
+as políticas correspondentes por tabela.
+
+### 3.7 Checklist da revision
+
+- [x] Aditiva: nenhuma migration aplicada foi alterada.
+- [x] `upgrade` → `downgrade` → `upgrade` executado com sucesso em SQLite **e em PostgreSQL 16**.
+- [x] `PRAGMA foreign_key_check` sem violações após o upgrade (SQLite).
+- [x] `compare_metadata` retorna **0 diferenças** entre banco migrado e models (SQLite **e** PostgreSQL).
+- [x] Dados legados preservados (backfill para a organização "legado").
+- [x] FKs compostas recusam vínculo entre organizações (teste automatizado).
+- [x] Seed executa sobre o schema migrado e é idempotente.
+- [x] `downgrade` remove exatamente o que o `upgrade` adicionou.
+- [x] Suíte de concorrência (18 testes) passa em PostgreSQL real, com `SELECT ... FOR UPDATE`.
+
+### 3.8 Riscos conhecidos
+
+| Risco | Mitigação |
+|---|---|
+| SQLite em produção | Não suportado (ver `config.py`); PostgreSQL é o alvo. |
+| Volume da recriação | 13 tabelas recriadas dentro de uma única transação; em PostgreSQL, a troca acontece dentro de uma transação. |
+| `DROP TABLE` com dependências | As FKs simples legadas são removidas antes, e as FKs compostas só são criadas após a recriação dos pais. |
+
+### 3.9 `PRIMARY KEY` × `UNIQUE` redundante nas tabelas associativas — **corrigido**
+
+**Achado (auditoria de concorrência e isolamento):** os models declaravam, em
+`lote_embalagem` e `embarque_pedido`, uma `UNIQUE` sobre as **mesmas** colunas
+da chave primária composta (`(lote_id, embalagem_id)` e
+`(embarque_id, pedido_id)`).
+
+Isso é redundante — a PK composta já **garante** a unicidade — e produzia dois
+efeitos observados empiricamente:
+
+1. **Drift models × schema no PostgreSQL.** Em PostgreSQL, `CREATE TABLE` com
+   `PRIMARY KEY (a, b)` **e** `UNIQUE (a, b)` sobre as mesmas colunas materializa
+   **um único** índice/constraint (o `UNIQUE` absorve a PK, ou a PK absorve o
+   `UNIQUE`, conforme a ordem de declaração). O schema final ficava com **uma**
+   constraint, enquanto os models declaravam **duas** → `compare_metadata`
+   reportava `add_constraint` para as duas tabelas. No SQLite as duas
+   constraints coexistem (o drift era 0), o que mascarava a divergência.
+2. **Conflito de nome de índice.** O nome de uma constraint `UNIQUE` é, no
+   PostgreSQL, um nome de **índice**, único por *schema*. Recriar a tabela com
+   `uq_lote_embalagem` enquanto a tabela antiga ainda existia falhava com
+   `DuplicateTable: relation "uq_lote_embalagem" already exists`.
+
+**Correção:** a `UNIQUE` redundante foi removida dos models
+(`backend/app/models/associations.py`) e da spec final da revision
+`f3c8a1d27b40` (que recria as duas tabelas). A unicidade continua **garantida
+pela PK composta** — nenhuma regra de integridade foi afrouxada. As specs
+*legadas* (usadas pelo `downgrade`) foram mantidas intactas, para que o
+`downgrade` restaure exatamente o schema da revision `b7d3f9c21a04`.
+
+**Resultado:** `compare_metadata` retorna **0 divergências** em PostgreSQL **e**
+em SQLite; o ciclo `upgrade` → `downgrade` → `upgrade` foi executado nos dois
+motores sem erro.
+
+> Nota: `ALTER TABLE ... ADD CONSTRAINT uq_x UNIQUE (a, b)` **criaria** as duas
+> constraints no PostgreSQL (o problema é específico do `CREATE TABLE`), mas
+> manter uma constraint duplicada em produção não agrega integridade — só
+> custo de escrita. Optou-se pela remoção da redundância.
+
+---
+
+## 4. A migration `b7d3f9c21a04`
 
 ### 3.1 Por que reconstrução manual nas tabelas de associação
 
@@ -197,28 +360,51 @@ PostgreSQL.
 
 ---
 
-## 4. Bloqueio B1: PostgreSQL
+## 5. PostgreSQL — bloqueio B1 **resolvido**
 
-O ambiente local **não possui** Docker, `psql` nem servidor PostgreSQL, e o
-PostgreSQL remoto (Supabase, em `backend/.env`) **não foi tocado** — nem
-para leitura destrutiva, nem para aplicar migrations.
+O ambiente local original **não possuía** Docker, `psql` nem servidor
+PostgreSQL, e o PostgreSQL remoto (Supabase, em `backend/.env`) **não foi
+tocado** — nem para leitura destrutiva, nem para aplicar migrations.
 
-Consequência: a revision foi validada apenas em SQLite. Em PostgreSQL, o
-comportamento esperado é:
+A auditoria de concorrência e isolamento-multiusuário instalou um **PostgreSQL
+16.10 portátil e descartável** (diretório temporário, porta `127.0.0.1:55432`,
+autenticação `trust`, banco efêmero) **exclusivamente para validação**. Nenhum
+banco remoto, de homologação ou de produção foi acessado ou alterado.
 
-- `batch_alter_table` emite `ALTER TABLE ... ADD CONSTRAINT` (sem reconstrução).
-- `CREATE TABLE ..._novo` + `INSERT ... SELECT` + `DROP` + `RENAME` funciona
-  igual, com a FK `RESTRICT` já nomeada.
-- Os `CHECK` com literais (`resultado IN ('APROVADO', 'REPROVADO')`) são
-  válidos: o PostgreSQL converte o literal desconhecido para o tipo da coluna.
+Com ele, o caminho de DDL do PostgreSQL foi **de fato executado** (não apenas
+conferido por inspeção):
 
-**Pendência:** validar `flask db upgrade` em um PostgreSQL descartável antes
-de promotes a migration para produção. Requer aprovação humana para usar o
-Supabase remoto ou uma instância local via Docker.
+| Verificação | Resultado |
+|---|---|
+| `upgrade` do zero (`6625e26bd78c` → `b7d3f9c21a04` → `f3c8a1d27b40` → `c4d5e6f7a8b9`) | **OK** |
+| `compare_metadata` (schema migrado × models) | **0 divergências** |
+| `downgrade b7d3f9c21a04` → `upgrade` | **OK**, 0 divergências |
+| `PRAGMA foreign_key_check` (SQLite) | sem violações |
+| `INSERT` com `fazenda_id` de outra organização | **recusado** pelo banco (`FOREIGN KEY constraint failed`) |
+| Suíte de concorrência (18 testes, threads reais) | **18 passed** |
+| `SELECT ... FOR UPDATE` + escrita concorrente | comportamento de produção reproduzido |
+
+Achados específicos do PostgreSQL que só apareceram na execução real (e que
+foram corrigidos):
+
+1. `DuplicateTable: relation "uq_lote_embalagem" already exists` — nomes de
+   índice de constraint `UNIQUE` são únicos por *schema*; a constraint é
+   liberada antes de recriar a tabela (ver `f3c8a1d27b40` e `b7d3f9c21a04`).
+2. A PK renomeada pelo `RENAME TABLE` conservava o nome da tabela temporária
+   (`<tabela>_novo_pkey`) — é renomeada explicitamente para `<tabela>_pkey`.
+3. `FOR UPDATE cannot be applied to the nullable side of an outer join` — o
+   `SELECT ... FOR UPDATE` passou a usar `of=<model>`, restringindo o lock à
+   tabela alvo (`app/auth/escopo.py`).
+
+**Pendência que permanece:** a aplicação da migration no PostgreSQL **remoto**
+do Supabase continua sendo uma ação humana (o banco remoto está em
+`6625e26bd78c` e precisa de `b7d3f9c21a04` + `f3c8a1d27b40` +
+`c4d5e6f7a8b9`). A validação local prova que o DDL funciona, mas não
+substitui o *staging* com dados reais.
 
 ---
 
-## 5. Referências
+## 6. Referências
 
 - Models: `backend/app/models/**` (fonte da verdade do `create_all()`).
 - Migrations: `backend/migrations/versions/`.
