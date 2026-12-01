@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, request
 
+from app.auth.decorators import requer_permissao
 from app.routes.helpers import criado, json_body, ok, sem_conteudo
 from app.serializers import serialize_fazenda, serialize_lote, serialize_pomar
 from app.services.fazenda_service import FazendaService
@@ -15,6 +16,7 @@ bp = Blueprint("fazendas", __name__, url_prefix="/fazendas")
 
 
 @bp.get("")
+@requer_permissao("fazendas:ler")
 def listar():
     """Lista paginada de fazendas."""
     page, per_page = parse_pagination(request.args)
@@ -32,6 +34,7 @@ def listar():
 
 
 @bp.post("")
+@requer_permissao("fazendas:gerenciar")
 def criar():
     """Cria uma fazenda."""
     fazenda = FazendaService.criar(json_body())
@@ -40,6 +43,7 @@ def criar():
 
 
 @bp.get("/<fazenda_id>")
+@requer_permissao("fazendas:ler")
 def obter(fazenda_id: str):
     """Detalhe de uma fazenda."""
     fazenda = FazendaService.obter(fazenda_id)
@@ -48,6 +52,7 @@ def obter(fazenda_id: str):
 
 
 @bp.put("/<fazenda_id>")
+@requer_permissao("fazendas:gerenciar")
 def atualizar(fazenda_id: str):
     """Atualiza uma fazenda."""
     fazenda = FazendaService.atualizar(fazenda_id, json_body())
@@ -56,6 +61,7 @@ def atualizar(fazenda_id: str):
 
 
 @bp.delete("/<fazenda_id>")
+@requer_permissao("fazendas:gerenciar")
 def excluir(fazenda_id: str):
     """Exclui uma fazenda."""
     FazendaService.excluir(fazenda_id)
@@ -63,6 +69,7 @@ def excluir(fazenda_id: str):
 
 
 @bp.get("/<fazenda_id>/pomares")
+@requer_permissao("pomares:ler")
 def listar_pomares(fazenda_id: str):
     """Pomares da fazenda."""
     FazendaService.obter(fazenda_id)
@@ -80,6 +87,7 @@ def listar_pomares(fazenda_id: str):
 
 
 @bp.get("/<fazenda_id>/lotes")
+@requer_permissao("lotes:ler")
 def listar_lotes(fazenda_id: str):
     """Lotes de colheita dos pomares da fazenda."""
     FazendaService.obter(fazenda_id)
@@ -97,6 +105,7 @@ def listar_lotes(fazenda_id: str):
 
 
 @bp.get("/<fazenda_id>/resumo")
+@requer_permissao("fazendas:ler")
 def resumo(fazenda_id: str):
     """Producao consolidada da fazenda."""
     return ok(FazendaService.resumo(fazenda_id))

@@ -95,6 +95,22 @@ class Config:
                 UserWarning,
                 stacklevel=2,
             )
+        # Sem `FRONTEND_URL`, as origens do CORS caem no padrao
+        # (`localhost:3000`) **com** credenciais: qualquer processo local
+        # nessa porta passaria a fazer requisicoes autenticadas na API.
+        frontend_url = str(config.get("FRONTEND_URL") or "").strip()
+        if not frontend_url:
+            raise RuntimeError(
+                "FRONTEND_URL must be set in production environment "
+                "(comma-separated list of allowed origins)."
+            )
+        origens = config.get("CORS_ORIGINS") or []
+        for origem in origens:
+            if "localhost" in str(origem) or "127.0.0.1" in str(origem):
+                raise RuntimeError(
+                    "CORS_ORIGINS must not contain localhost/127.0.0.1 in production: "
+                    "set FRONTEND_URL to the real frontend origin(s)."
+                )
 
 
 class DevelopmentConfig(Config):
@@ -111,6 +127,9 @@ class TestingConfig(Config):
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
     WTF_CSRF_ENABLED = False
     SECRET_KEY = "test-secret-key"
+    # Em desenvolvimento e testes o token de recuperacao e devolvido na
+    # resposta (em producao ele seria enviado por e-mail e nunca exposto).
+    EXPOR_TOKEN_RECUPERACAO = True
 
 
 config = {
@@ -135,4 +154,5 @@ def resolve_runtime_values(config_class: type[Config]) -> dict[str, Any]:
         "SQLALCHEMY_DATABASE_URI": _resolve_database_uri(),
         "SQLALCHEMY_ECHO": _resolve_sql_echo(),
         "CORS_ORIGINS": _resolve_cors_origins(),
+        "FRONTEND_URL": os.environ.get("FRONTEND_URL") or "",
     }

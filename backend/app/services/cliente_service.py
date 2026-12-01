@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import func, or_, select
 
 from app import db
+from app.auth.escopo import filtro_organizacao
 from app.exceptions import ConflictError, ValidationError
 from app.models import ClienteImportador, Pedido
 from app.schemas.validation import get_str, reject_unknown
@@ -47,17 +48,25 @@ class ClienteService(BaseService):
 
     model = ClienteImportador
 
+    #: Clientes sao dados de escopo organizacao (nao dependem de fazenda).
+    escopo_fazenda = False
+
     @classmethod
     def _pedidos_por_cliente(cls) -> dict[str, int]:
         return dict(
             db.session.execute(
-                select(Pedido.cliente_id, func.count()).group_by(Pedido.cliente_id)
+                select(Pedido.cliente_id, func.count())
+                .where(filtro_organizacao(Pedido.organizacao_id))
+                .group_by(Pedido.cliente_id)
             ).all()
         )
 
     @classmethod
     def _nome_em_uso(cls, nome: str, ignorar_id: str | None = None) -> bool:
-        consulta = select(ClienteImportador.id).where(ClienteImportador.nome == nome)
+        consulta = select(ClienteImportador.id).where(
+            ClienteImportador.nome == nome,
+            ClienteImportador.organizacao_id == cls.organizacao_id(),
+        )
         if ignorar_id:
             consulta = consulta.where(ClienteImportador.id != ignorar_id)
         return db.session.execute(consulta).first() is not None
@@ -73,7 +82,7 @@ class ClienteService(BaseService):
         sort: str | None = None,
         order: str | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-        consulta = select(ClienteImportador)
+        consulta = cls.base_query()
 
         if q:
             padrao = f"%{q.strip()}%"
@@ -119,6 +128,7 @@ class ClienteService(BaseService):
                 details={"nome": "Nome ja cadastrado."},
             )
         cliente = ClienteImportador(
+            organizacao_id=cls.organizacao_id(),
             nome=nome,
             pais=pais,
             contato_nome=get_str(
@@ -176,7 +186,12 @@ class ClienteService(BaseService):
     def excluir(cls, cliente_id: str) -> None:
         cliente = cls.get_or_404(cliente_id, message="Cliente nao encontrado.")
         pedidos = db.session.execute(
-            select(func.count()).select_from(Pedido).where(Pedido.cliente_id == cliente.id)
+            select(func.count())
+            .select_from(Pedido)
+            .where(
+                Pedido.cliente_id == cliente.id,
+                filtro_organizacao(Pedido.organizacao_id),
+            )
         ).scalar_one()
         if pedidos:
             raise ConflictError(

@@ -12,8 +12,13 @@ Características do script:
 
 * usa apenas os models e relacionamentos existentes (SQLAlchemy ORM);
 * cria dados relacionados respeitando todas as chaves estrangeiras;
-* é idempotente: cada registro é procurado por uma chave natural antes de
-  ser criado, portanto executá-lo várias vezes não duplica registros;
+* é multi-tenant: cria a organização (tenant), o catálogo de papéis, os
+  usuários de acesso e seus vínculos (organização e fazendas);
+* **não usa senhas padrão**: a senha de cada usuário novo é gerada
+  aleatoriamente e exibida uma única vez, ao final da execução;
+* é idempotente: cada registro é procurado por uma chave natural (scopada
+  pela organização) antes de ser criado, portanto executá-lo várias vezes não
+  duplica registros;
 * detecta conflitos e ambiguidades: registros preexistentes divergentes ou
   duplicados para a mesma chave interrompem a execução;
 * serializa execuções concorrentes por meio de um advisory lock transacional no
@@ -30,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import sys
 from dataclasses import dataclass, field
 from datetime import date
@@ -42,6 +48,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from . import create_app, db
+from .auth.permissions import PAPEIS, definicao_papel
+from .auth.senhas import gerar_hash_senha
 from .models import (
     CargoFuncionario,
     ClienteImportador,
@@ -52,7 +60,9 @@ from .models import (
     Funcionario,
     InspecaoQualidade,
     LoteColheita,
+    Organizacao,
     Pagamento,
+    Papel,
     Pedido,
     Pomar,
     ResultadoInspecao,
@@ -60,6 +70,9 @@ from .models import (
     StatusPagamento,
     TipoDocumentoExportacao,
     TipoEmbalagem,
+    Usuario,
+    UsuarioFazenda,
+    UsuarioOrganizacao,
     embarque_pedido,
     lote_embalagem,
 )
@@ -84,6 +97,60 @@ class SeedSessionError(SeedError):
 # ---------------------------------------------------------------------------
 # Cenário de demonstração (dados fictícios)
 # ---------------------------------------------------------------------------
+
+#: Organizacao (tenant) do cenario de demonstracao.
+ORGANIZACAO: dict[str, Any] = {
+    "nome": "Exportacate Comercio de Abacates",
+    "slug": "exportacate-demo",
+    "documento": "CNPJ 12.345.678/0001-90",
+}
+
+#: Usuarios de acesso da organizacao do cenario.
+#:
+#: A senha de cada usuario e **gerada aleatoriamente** na primeira execucao e
+#: exibida ao final do seed: nao existe senha padrao no repositorio. Todos os
+#: usuarios nascem com `deve_trocar_senha=True`.
+USUARIOS: tuple[dict[str, Any], ...] = (
+    {
+        "nome": "Administrador da Demo",
+        "email": "admin.demo@exportacate.com.br",
+        "papel_organizacao": "ADMIN_ORGANIZACAO",
+        "fazendas": (),
+    },
+    {
+        "nome": "Ana Ribeiro",
+        "email": "ana.ribeiro@exportacate.com.br",
+        "papel_organizacao": "FUNCIONARIO",
+        "fazendas": (
+            ("Fazenda Vale Verde", "INSPETOR"),
+            ("Fazenda Santa Clara", "INSPETOR"),
+        ),
+    },
+    {
+        "nome": "Bruno Martins",
+        "email": "bruno.martins@exportacate.com.br",
+        "papel_organizacao": "FUNCIONARIO",
+        "fazendas": (
+            ("Fazenda Vale Verde", "INSPETOR"),
+            ("Fazenda Santa Clara", "INSPETOR"),
+        ),
+    },
+    {
+        "nome": "Carla Nunes",
+        "email": "carla.nunes@exportacate.com.br",
+        "papel_organizacao": "FUNCIONARIO",
+        "fazendas": (
+            ("Fazenda Vale Verde", "GERENTE_FAZENDA"),
+            ("Fazenda Santa Clara", "GERENTE_FAZENDA"),
+        ),
+    },
+    {
+        "nome": "Diego Alves",
+        "email": "diego.alves@exportacate.com.br",
+        "papel_organizacao": "FUNCIONARIO",
+        "fazendas": (("Fazenda Vale Verde", "OPERADOR"),),
+    },
+)
 
 #: Datas fixas mantêm o cenário determinístico e independente da data atual.
 FAZENDAS: tuple[dict[str, Any], ...] = (
@@ -425,6 +492,11 @@ PAGAMENTOS: dict[str, dict[str, Any]] = {
 
 #: Ordem usada no resumo exibido ao final da execucao.
 ENTIDADES: tuple[str, ...] = (
+    "Organizacao",
+    "Papel",
+    "Usuario",
+    "UsuarioOrganizacao",
+    "UsuarioFazenda",
     "Fazenda",
     "Pomar",
     "Funcionario",
@@ -452,6 +524,7 @@ class SeedReport:
 
     created: dict[str, int] = field(default_factory=dict)
     existing: dict[str, int] = field(default_factory=dict)
+    credenciais: list[tuple[str, str]] = field(default_factory=list)
 
     def record_created(self, entity: str) -> None:
         """Registra um registro criado nesta execucao."""
@@ -460,6 +533,10 @@ class SeedReport:
     def record_existing(self, entity: str) -> None:
         """Registra um registro reaproveitado (ja existente no banco)."""
         self.existing[entity] = self.existing.get(entity, 0) + 1
+
+    def record_credencial(self, email: str, senha: str) -> None:
+        """Registra a senha gerada para um usuario recem-criado."""
+        self.credenciais.append((email, senha))
 
     @property
     def total_created(self) -> int:
@@ -470,6 +547,11 @@ class SeedReport:
     def total_existing(self) -> int:
         """Total de registros que ja existiam no banco."""
         return sum(self.existing.values())
+
+    @property
+    def total_registros(self) -> int:
+        """Total de registros criados + reaproveitados."""
+        return self.total_created + self.total_existing
 
     def format(self) -> str:
         """Monta o resumo textual do seed."""
@@ -486,6 +568,16 @@ class SeedReport:
         linhas.append(
             f"{'TOTAL'.ljust(largura)}  {self.total_created:>8}  {self.total_existing:>11}"
         )
+        return "\n".join(linhas)
+
+    def format_credenciais(self) -> str:
+        """Monta o bloco com as senhas geradas nesta execucao."""
+        if not self.credenciais:
+            return ""
+        linhas = ["", " Credenciais geradas (exibidas apenas nesta execucao):"]
+        for email, senha in self.credenciais:
+            linhas.append(f"   {email}  ->  {senha}")
+        linhas.append(" Todos os usuarios nascem com troca de senha obrigatoria.")
         return "\n".join(linhas)
 
 
@@ -646,21 +738,200 @@ def _encontrar_unico(
     return registro
 
 
-def _seed_fazendas(session: Session, report: SeedReport) -> dict[str, Fazenda]:
+def _seed_organizacao(session: Session, report: SeedReport) -> Organizacao:
+    """Cria (ou reaproveita) a organizacao (tenant) do cenario."""
+    organizacao = _encontrar_unico(
+        session,
+        Organizacao,
+        chave_nome="slug",
+        chave_valores={"slug": ORGANIZACAO["slug"]},
+        filtros={"slug": ORGANIZACAO["slug"]},
+        esperado=ORGANIZACAO,
+        campos_comparados=("nome", "slug", "documento"),
+    )
+    if organizacao is None:
+        organizacao = Organizacao(**ORGANIZACAO)
+        session.add(organizacao)
+        session.flush()
+        report.record_created("Organizacao")
+    else:
+        report.record_existing("Organizacao")
+    return organizacao
+
+
+def _seed_papeis(session: Session, report: SeedReport) -> dict[str, Papel]:
+    """Cria (ou reaproveita) o catalogo de papeis do RBAC."""
+    papeis: dict[str, Papel] = {}
+    for codigo in PAPEIS:
+        definicao = definicao_papel(codigo)
+        papel = _encontrar_unico(
+            session,
+            Papel,
+            chave_nome="codigo",
+            chave_valores={"codigo": codigo},
+            filtros={"codigo": codigo},
+            esperado={
+                "codigo": codigo,
+                "nome": definicao.nome if definicao else codigo,
+                "nivel": definicao.nivel if definicao else 2,
+                "escopo": definicao.escopo if definicao else "ORGANIZACAO",
+            },
+            campos_comparados=("codigo", "nome", "nivel", "escopo"),
+        )
+        if papel is None:
+            papel = Papel(
+                codigo=codigo,
+                nome=definicao.nome if definicao else codigo,
+                nivel=definicao.nivel if definicao else 2,
+                escopo=definicao.escopo if definicao else "ORGANIZACAO",
+                descricao=definicao.descricao if definicao else None,
+                ativo=True,
+            )
+            session.add(papel)
+            session.flush()
+            report.record_created("Papel")
+        else:
+            report.record_existing("Papel")
+        papeis[codigo] = papel
+    return papeis
+
+
+def _gerar_senha_temporaria() -> str:
+    """Gera uma senha aleatoria para os usuarios do cenario."""
+    return f"Ex_{secrets.token_urlsafe(12)}"
+
+
+def _seed_usuarios(
+    session: Session,
+    report: SeedReport,
+    papeis: dict[str, Papel],
+) -> dict[str, Usuario]:
+    """Cria (ou reaproveita) os usuarios de acesso do cenario.
+
+    A senha e gerada aleatoriamente apenas para os usuarios **novos** e
+    exibida uma unica vez, ao final da execucao.
+    """
+    usuarios: dict[str, Usuario] = {}
+    for dados in USUARIOS:
+        email = dados["email"]
+        usuario = session.execute(
+            select(Usuario).where(Usuario.email == email)
+        ).scalar_one_or_none()
+        if usuario is None:
+            senha = _gerar_senha_temporaria()
+            usuario = Usuario(
+                nome=dados["nome"],
+                email=email,
+                senha_hash=gerar_hash_senha(senha),
+                ativo=True,
+                deve_trocar_senha=True,
+            )
+            session.add(usuario)
+            session.flush()
+            report.record_created("Usuario")
+            report.record_credencial(email, senha)
+        else:
+            report.record_existing("Usuario")
+        usuarios[email] = usuario
+    return usuarios
+
+
+def _seed_vinculos_organizacao(
+    session: Session,
+    report: SeedReport,
+    organizacao: Organizacao,
+    papeis: dict[str, Papel],
+    usuarios: dict[str, Usuario],
+) -> None:
+    """Vincula cada usuario a organizacao com o papel definido no cenario."""
+    for dados in USUARIOS:
+        usuario = usuarios[dados["email"]]
+        papel = papeis[dados["papel_organizacao"]]
+        vinculo = session.execute(
+            select(UsuarioOrganizacao).where(
+                UsuarioOrganizacao.usuario_id == usuario.id,
+                UsuarioOrganizacao.organizacao_id == organizacao.id,
+            )
+        ).scalar_one_or_none()
+        if vinculo is None:
+            vinculo = UsuarioOrganizacao(
+                usuario_id=usuario.id,
+                organizacao_id=organizacao.id,
+                papel_id=papel.id,
+                ativo=True,
+            )
+            session.add(vinculo)
+            session.flush()
+            report.record_created("UsuarioOrganizacao")
+        else:
+            if vinculo.papel_id != papel.id:
+                raise SeedConflictError(
+                    f"Conflito no seed: o vinculo de {dados['email']} com a organizacao "
+                    f"usa o papel {vinculo.papel.codigo}, mas o cenario espera "
+                    f"{dados['papel_organizacao']}."
+                )
+            report.record_existing("UsuarioOrganizacao")
+
+
+def _seed_vinculos_fazenda(
+    session: Session,
+    report: SeedReport,
+    organizacao: Organizacao,
+    papeis: dict[str, Papel],
+    usuarios: dict[str, Usuario],
+    fazendas: dict[str, Fazenda],
+) -> None:
+    """Vincula cada usuario as fazendas indicadas no cenario."""
+    for dados in USUARIOS:
+        usuario = usuarios[dados["email"]]
+        for nome_fazenda, codigo_papel in dados["fazendas"]:
+            fazenda = fazendas[nome_fazenda]
+            papel = papeis[codigo_papel]
+            vinculo = session.execute(
+                select(UsuarioFazenda).where(
+                    UsuarioFazenda.usuario_id == usuario.id,
+                    UsuarioFazenda.fazenda_id == fazenda.id,
+                )
+            ).scalar_one_or_none()
+            if vinculo is None:
+                vinculo = UsuarioFazenda(
+                    usuario_id=usuario.id,
+                    organizacao_id=organizacao.id,
+                    fazenda_id=fazenda.id,
+                    papel_id=papel.id,
+                    ativo=True,
+                )
+                session.add(vinculo)
+                session.flush()
+                report.record_created("UsuarioFazenda")
+            else:
+                if vinculo.papel_id != papel.id:
+                    raise SeedConflictError(
+                        f"Conflito no seed: o vinculo de {dados['email']} com a fazenda "
+                        f"{nome_fazenda} usa o papel {vinculo.papel.codigo}, mas o cenario "
+                        f"espera {codigo_papel}."
+                    )
+                report.record_existing("UsuarioFazenda")
+
+
+def _seed_fazendas(
+    session: Session, report: SeedReport, organizacao: Organizacao
+) -> dict[str, Fazenda]:
     """Cria (ou reaproveita) as fazendas do cenario."""
     fazendas: dict[str, Fazenda] = {}
     for dados in FAZENDAS:
+        esperado = {**dados, "organizacao_id": organizacao.id}
         fazenda = _encontrar_unico(
             session,
             Fazenda,
-            chave_nome="nome",
-            chave_valores={"nome": dados["nome"]},
-            filtros={"nome": dados["nome"]},
-            esperado=dados,
-            campos_comparados=("localizacao", "produtor_responsavel"),
+            chave_nome="(organizacao_id, nome)",
+            chave_valores={"organizacao_id": organizacao.id, "nome": dados["nome"]},
+            filtros={"organizacao_id": organizacao.id, "nome": dados["nome"]},
+            esperado=esperado,
+            campos_comparados=("organizacao_id", "localizacao", "produtor_responsavel"),
         )
         if fazenda is None:
-            fazenda = Fazenda(**dados)
+            fazenda = Fazenda(**esperado)
             session.add(fazenda)
             session.flush()
             report.record_created("Fazenda")
@@ -671,13 +942,17 @@ def _seed_fazendas(session: Session, report: SeedReport) -> dict[str, Fazenda]:
 
 
 def _seed_pomares(
-    session: Session, report: SeedReport, fazendas: dict[str, Fazenda]
+    session: Session,
+    report: SeedReport,
+    organizacao: Organizacao,
+    fazendas: dict[str, Fazenda],
 ) -> dict[tuple[str, str], Pomar]:
     """Cria (ou reaproveita) os pomares de cada fazenda."""
     pomares: dict[tuple[str, str], Pomar] = {}
     for dados in POMARES:
         fazenda = fazendas[dados["fazenda"]]
         esperado = {
+            "organizacao_id": organizacao.id,
             "fazenda_id": fazenda.id,
             "variedade": dados["variedade"],
             "area_hectares": dados["area_hectares"],
@@ -687,12 +962,17 @@ def _seed_pomares(
             Pomar,
             chave_nome="(fazenda_id, variedade)",
             chave_valores=esperado,
-            filtros={"fazenda_id": fazenda.id, "variedade": dados["variedade"]},
+            filtros={
+                "organizacao_id": organizacao.id,
+                "fazenda_id": fazenda.id,
+                "variedade": dados["variedade"],
+            },
             esperado=esperado,
-            campos_comparados=("fazenda_id", "variedade", "area_hectares"),
+            campos_comparados=("organizacao_id", "fazenda_id", "variedade", "area_hectares"),
         )
         if pomar is None:
             pomar = Pomar(
+                organizacao_id=organizacao.id,
                 fazenda_id=fazenda.id,
                 variedade=dados["variedade"],
                 area_hectares=dados["area_hectares"],
@@ -706,21 +986,38 @@ def _seed_pomares(
     return pomares
 
 
-def _seed_funcionarios(session: Session, report: SeedReport) -> dict[str, Funcionario]:
+def _seed_funcionarios(
+    session: Session,
+    report: SeedReport,
+    organizacao: Organizacao,
+    usuarios: dict[str, Usuario],
+) -> dict[str, Funcionario]:
     """Cria (ou reaproveita) os funcionarios, usando o email como chave natural."""
     funcionarios: dict[str, Funcionario] = {}
     for dados in FUNCIONARIOS:
+        esperado = {
+            **dados,
+            "organizacao_id": organizacao.id,
+            "usuario_id": usuarios[dados["email"]].id if dados["email"] in usuarios else None,
+        }
         funcionario = _encontrar_unico(
             session,
             Funcionario,
-            chave_nome="email",
-            chave_valores={"email": dados["email"]},
-            filtros={"email": dados["email"]},
-            esperado=dados,
-            campos_comparados=("nome", "cargo", "telefone"),
+            chave_nome="(organizacao_id, email)",
+            chave_valores={"organizacao_id": organizacao.id, "email": dados["email"]},
+            filtros={"organizacao_id": organizacao.id, "email": dados["email"]},
+            esperado=esperado,
+            campos_comparados=("organizacao_id", "nome", "cargo", "telefone"),
         )
         if funcionario is None:
-            funcionario = Funcionario(**dados)
+            funcionario = Funcionario(
+                organizacao_id=organizacao.id,
+                nome=dados["nome"],
+                cargo=dados["cargo"],
+                email=dados["email"],
+                telefone=dados["telefone"],
+                usuario_id=esperado["usuario_id"],
+            )
             session.add(funcionario)
             session.flush()
             report.record_created("Funcionario")
@@ -733,6 +1030,7 @@ def _seed_funcionarios(session: Session, report: SeedReport) -> dict[str, Funcio
 def _seed_lotes(
     session: Session,
     report: SeedReport,
+    organizacao: Organizacao,
     pomares: dict[tuple[str, str], Pomar],
 ) -> dict[str, LoteColheita]:
     """Cria (ou reaproveita) os lotes de colheita de cada pomar."""
@@ -740,6 +1038,7 @@ def _seed_lotes(
     for chave, dados in LOTES.items():
         pomar = pomares[dados["pomar"]]
         esperado = {
+            "organizacao_id": organizacao.id,
             "pomar_id": pomar.id,
             "data_colheita": dados["data_colheita"],
             "quantidade_kg": dados["quantidade_kg"],
@@ -750,12 +1049,23 @@ def _seed_lotes(
             LoteColheita,
             chave_nome="(pomar_id, data_colheita)",
             chave_valores=esperado,
-            filtros={"pomar_id": pomar.id, "data_colheita": dados["data_colheita"]},
+            filtros={
+                "organizacao_id": organizacao.id,
+                "pomar_id": pomar.id,
+                "data_colheita": dados["data_colheita"],
+            },
             esperado=esperado,
-            campos_comparados=("pomar_id", "data_colheita", "quantidade_kg", "variedade"),
+            campos_comparados=(
+                "organizacao_id",
+                "pomar_id",
+                "data_colheita",
+                "quantidade_kg",
+                "variedade",
+            ),
         )
         if lote is None:
             lote = LoteColheita(
+                organizacao_id=organizacao.id,
                 pomar_id=pomar.id,
                 data_colheita=dados["data_colheita"],
                 quantidade_kg=dados["quantidade_kg"],
@@ -773,6 +1083,7 @@ def _seed_lotes(
 def _seed_inspecoes(
     session: Session,
     report: SeedReport,
+    organizacao: Organizacao,
     lotes: dict[str, LoteColheita],
     funcionarios: dict[str, Funcionario],
 ) -> list[InspecaoQualidade]:
@@ -782,6 +1093,7 @@ def _seed_inspecoes(
         lote = lotes[dados["lote"]]
         inspetor = funcionarios[dados["inspetor"]]
         esperado = {
+            "organizacao_id": organizacao.id,
             "lote_id": lote.id,
             "inspetor_id": inspetor.id,
             "classificacao": dados["classificacao"],
@@ -795,9 +1107,14 @@ def _seed_inspecoes(
             InspecaoQualidade,
             chave_nome="(lote_id, data_inspecao)",
             chave_valores=esperado,
-            filtros={"lote_id": lote.id, "data_inspecao": dados["data_inspecao"]},
+            filtros={
+                "organizacao_id": organizacao.id,
+                "lote_id": lote.id,
+                "data_inspecao": dados["data_inspecao"],
+            },
             esperado=esperado,
             campos_comparados=(
+                "organizacao_id",
                 "lote_id",
                 "inspetor_id",
                 "classificacao",
@@ -809,6 +1126,7 @@ def _seed_inspecoes(
         )
         if inspecao is None:
             inspecao = InspecaoQualidade(
+                organizacao_id=organizacao.id,
                 lote_id=lote.id,
                 inspetor_id=inspetor.id,
                 classificacao=dados["classificacao"],
@@ -826,18 +1144,22 @@ def _seed_inspecoes(
     return inspecoes
 
 
-def _seed_clientes(session: Session, report: SeedReport) -> dict[str, ClienteImportador]:
+def _seed_clientes(
+    session: Session, report: SeedReport, organizacao: Organizacao
+) -> dict[str, ClienteImportador]:
     """Cria (ou reaproveita) os clientes importadores."""
     clientes: dict[str, ClienteImportador] = {}
     for dados in CLIENTES:
+        esperado = {**dados, "organizacao_id": organizacao.id}
         cliente = _encontrar_unico(
             session,
             ClienteImportador,
-            chave_nome="nome",
-            chave_valores={"nome": dados["nome"]},
-            filtros={"nome": dados["nome"]},
-            esperado=dados,
+            chave_nome="(organizacao_id, nome)",
+            chave_valores={"organizacao_id": organizacao.id, "nome": dados["nome"]},
+            filtros={"organizacao_id": organizacao.id, "nome": dados["nome"]},
+            esperado=esperado,
             campos_comparados=(
+                "organizacao_id",
                 "pais",
                 "contato_nome",
                 "contato_email",
@@ -846,7 +1168,7 @@ def _seed_clientes(session: Session, report: SeedReport) -> dict[str, ClienteImp
             ),
         )
         if cliente is None:
-            cliente = ClienteImportador(**dados)
+            cliente = ClienteImportador(**esperado)
             session.add(cliente)
             session.flush()
             report.record_created("ClienteImportador")
@@ -859,6 +1181,7 @@ def _seed_clientes(session: Session, report: SeedReport) -> dict[str, ClienteImp
 def _seed_pedidos(
     session: Session,
     report: SeedReport,
+    organizacao: Organizacao,
     clientes: dict[str, ClienteImportador],
 ) -> dict[str, Pedido]:
     """Cria (ou reaproveita) os pedidos de compra."""
@@ -866,6 +1189,7 @@ def _seed_pedidos(
     for chave, dados in PEDIDOS.items():
         cliente = clientes[dados["cliente"]]
         esperado = {
+            "organizacao_id": organizacao.id,
             "cliente_id": cliente.id,
             "quantidade_solicitada_kg": dados["quantidade_solicitada_kg"],
             "preco_acordado_por_kg": dados["preco_acordado_por_kg"],
@@ -876,9 +1200,14 @@ def _seed_pedidos(
             Pedido,
             chave_nome="(cliente_id, prazo_entrega)",
             chave_valores=esperado,
-            filtros={"cliente_id": cliente.id, "prazo_entrega": dados["prazo_entrega"]},
+            filtros={
+                "organizacao_id": organizacao.id,
+                "cliente_id": cliente.id,
+                "prazo_entrega": dados["prazo_entrega"],
+            },
             esperado=esperado,
             campos_comparados=(
+                "organizacao_id",
                 "cliente_id",
                 "quantidade_solicitada_kg",
                 "preco_acordado_por_kg",
@@ -887,6 +1216,7 @@ def _seed_pedidos(
         )
         if pedido is None:
             pedido = Pedido(
+                organizacao_id=organizacao.id,
                 cliente_id=cliente.id,
                 quantidade_solicitada_kg=dados["quantidade_solicitada_kg"],
                 preco_acordado_por_kg=dados["preco_acordado_por_kg"],
@@ -904,6 +1234,7 @@ def _seed_pedidos(
 def _seed_embarques(
     session: Session,
     report: SeedReport,
+    organizacao: Organizacao,
     funcionarios: dict[str, Funcionario],
 ) -> dict[str, Embarque]:
     """Cria (ou reaproveita) os embarques."""
@@ -911,6 +1242,7 @@ def _seed_embarques(
     for chave, dados in EMBARQUES.items():
         responsavel = funcionarios[dados["responsavel"]]
         esperado = {
+            "organizacao_id": organizacao.id,
             "responsavel_id": responsavel.id,
             "transportadora": dados["transportadora"],
             "navio_rota": dados["navio_rota"],
@@ -925,12 +1257,14 @@ def _seed_embarques(
             chave_nome="(transportadora, navio_rota, data_saida)",
             chave_valores=esperado,
             filtros={
+                "organizacao_id": organizacao.id,
                 "transportadora": dados["transportadora"],
                 "navio_rota": dados["navio_rota"],
                 "data_saida": dados["data_saida"],
             },
             esperado=esperado,
             campos_comparados=(
+                "organizacao_id",
                 "responsavel_id",
                 "transportadora",
                 "navio_rota",
@@ -942,6 +1276,7 @@ def _seed_embarques(
         )
         if embarque is None:
             embarque = Embarque(
+                organizacao_id=organizacao.id,
                 responsavel_id=responsavel.id,
                 transportadora=dados["transportadora"],
                 navio_rota=dados["navio_rota"],
@@ -962,6 +1297,7 @@ def _seed_embarques(
 def _seed_embalagens(
     session: Session,
     report: SeedReport,
+    organizacao: Organizacao,
     embarques: dict[str, Embarque],
 ) -> list[Embalagem]:
     """Cria (ou reaproveita) as embalagens de cada embarque."""
@@ -969,6 +1305,7 @@ def _seed_embalagens(
     for dados in EMBALAGENS:
         embarque = embarques[dados["embarque"]]
         esperado = {
+            "organizacao_id": organizacao.id,
             "embarque_id": embarque.id,
             "tipo": dados["tipo"],
             "peso_total_kg": dados["peso_total_kg"],
@@ -980,12 +1317,14 @@ def _seed_embalagens(
             chave_nome="(embarque_id, tipo, peso_total_kg)",
             chave_valores=esperado,
             filtros={
+                "organizacao_id": organizacao.id,
                 "embarque_id": embarque.id,
                 "tipo": dados["tipo"],
                 "peso_total_kg": dados["peso_total_kg"],
             },
             esperado=esperado,
             campos_comparados=(
+                "organizacao_id",
                 "embarque_id",
                 "tipo",
                 "peso_total_kg",
@@ -994,6 +1333,7 @@ def _seed_embalagens(
         )
         if embalagem is None:
             embalagem = Embalagem(
+                organizacao_id=organizacao.id,
                 embarque_id=embarque.id,
                 tipo=dados["tipo"],
                 peso_total_kg=dados["peso_total_kg"],
@@ -1011,6 +1351,7 @@ def _seed_embalagens(
 def _seed_lote_embalagem(
     session: Session,
     report: SeedReport,
+    organizacao: Organizacao,
     lotes: dict[str, LoteColheita],
     embalagens: list[Embalagem],
 ) -> None:
@@ -1049,6 +1390,7 @@ def _seed_lote_embalagem(
                     lote_embalagem.insert().values(
                         lote_id=lote.id,
                         embalagem_id=embalagem.id,
+                        organizacao_id=organizacao.id,
                         quantidade_kg=quantidade,
                     )
                 )
@@ -1058,6 +1400,7 @@ def _seed_lote_embalagem(
 def _seed_embarque_pedido(
     session: Session,
     report: SeedReport,
+    organizacao: Organizacao,
     embarques: dict[str, Embarque],
     pedidos: dict[str, Pedido],
 ) -> None:
@@ -1097,6 +1440,7 @@ def _seed_embarque_pedido(
                 embarque_pedido.insert().values(
                     embarque_id=embarque.id,
                     pedido_id=pedido.id,
+                    organizacao_id=organizacao.id,
                     quantidade_atendida_kg=dados["quantidade_atendida_kg"],
                 )
             )
@@ -1106,6 +1450,7 @@ def _seed_embarque_pedido(
 def _seed_documentos(
     session: Session,
     report: SeedReport,
+    organizacao: Organizacao,
     embarques: dict[str, Embarque],
 ) -> list[DocumentoExportacao]:
     """Cria (ou reaproveita) os documentos de exportacao de cada embarque."""
@@ -1113,6 +1458,7 @@ def _seed_documentos(
     for dados in DOCUMENTOS:
         embarque = embarques[dados["embarque"]]
         esperado = {
+            "organizacao_id": organizacao.id,
             "embarque_id": embarque.id,
             "tipo": dados["tipo"],
             "numero": dados["numero"],
@@ -1126,12 +1472,14 @@ def _seed_documentos(
             chave_nome="(embarque_id, tipo, numero)",
             chave_valores=esperado,
             filtros={
+                "organizacao_id": organizacao.id,
                 "embarque_id": embarque.id,
                 "tipo": dados["tipo"],
                 "numero": dados["numero"],
             },
             esperado=esperado,
             campos_comparados=(
+                "organizacao_id",
                 "embarque_id",
                 "tipo",
                 "numero",
@@ -1142,6 +1490,7 @@ def _seed_documentos(
         )
         if documento is None:
             documento = DocumentoExportacao(
+                organizacao_id=organizacao.id,
                 embarque_id=embarque.id,
                 tipo=dados["tipo"],
                 numero=dados["numero"],
@@ -1170,6 +1519,7 @@ def _valor_pagamento_esperado(chave_pedido: str) -> Decimal:
 def _seed_pagamentos(
     session: Session,
     report: SeedReport,
+    organizacao: Organizacao,
     pedidos: dict[str, Pedido],
 ) -> list[Pagamento]:
     """Cria (ou reaproveita) os pagamentos dos pedidos."""
@@ -1178,6 +1528,7 @@ def _seed_pagamentos(
         pedido = pedidos[dados["pedido"]]
         valor = _valor_pagamento_esperado(dados["pedido"])
         esperado = {
+            "organizacao_id": organizacao.id,
             "pedido_id": pedido.id,
             "valor": valor,
             "data_pagamento": dados["data_pagamento"],
@@ -1191,9 +1542,10 @@ def _seed_pagamentos(
             Pagamento,
             chave_nome="pedido_id",
             chave_valores={"pedido_id": pedido.id},
-            filtros={"pedido_id": pedido.id},
+            filtros={"organizacao_id": organizacao.id, "pedido_id": pedido.id},
             esperado=esperado,
             campos_comparados=(
+                "organizacao_id",
                 "pedido_id",
                 "valor",
                 "data_pagamento",
@@ -1205,6 +1557,7 @@ def _seed_pagamentos(
         )
         if pagamento is None:
             pagamento = Pagamento(
+                organizacao_id=organizacao.id,
                 pedido_id=pedido.id,
                 valor=valor,
                 data_pagamento=dados["data_pagamento"],
@@ -1555,19 +1908,24 @@ def _validate_persisted_state(
 
 def _seed_all(session: Session, report: SeedReport) -> None:
     """Executa a populacao completa do cenario de demonstracao."""
-    fazendas = _seed_fazendas(session, report)
-    pomares = _seed_pomares(session, report, fazendas)
-    funcionarios = _seed_funcionarios(session, report)
-    lotes = _seed_lotes(session, report, pomares)
-    inspecoes = _seed_inspecoes(session, report, lotes, funcionarios)
-    clientes = _seed_clientes(session, report)
-    pedidos = _seed_pedidos(session, report, clientes)
-    embarques = _seed_embarques(session, report, funcionarios)
-    embalagens = _seed_embalagens(session, report, embarques)
-    _seed_lote_embalagem(session, report, lotes, embalagens)
-    _seed_embarque_pedido(session, report, embarques, pedidos)
-    documentos = _seed_documentos(session, report, embarques)
-    pagamentos = _seed_pagamentos(session, report, pedidos)
+    organizacao = _seed_organizacao(session, report)
+    papeis = _seed_papeis(session, report)
+    usuarios = _seed_usuarios(session, report, papeis)
+    _seed_vinculos_organizacao(session, report, organizacao, papeis, usuarios)
+    fazendas = _seed_fazendas(session, report, organizacao)
+    pomares = _seed_pomares(session, report, organizacao, fazendas)
+    _seed_vinculos_fazenda(session, report, organizacao, papeis, usuarios, fazendas)
+    funcionarios = _seed_funcionarios(session, report, organizacao, usuarios)
+    lotes = _seed_lotes(session, report, organizacao, pomares)
+    inspecoes = _seed_inspecoes(session, report, organizacao, lotes, funcionarios)
+    clientes = _seed_clientes(session, report, organizacao)
+    pedidos = _seed_pedidos(session, report, organizacao, clientes)
+    embarques = _seed_embarques(session, report, organizacao, funcionarios)
+    embalagens = _seed_embalagens(session, report, organizacao, embarques)
+    _seed_lote_embalagem(session, report, organizacao, lotes, embalagens)
+    _seed_embarque_pedido(session, report, organizacao, embarques, pedidos)
+    documentos = _seed_documentos(session, report, organizacao, embarques)
+    pagamentos = _seed_pagamentos(session, report, organizacao, pedidos)
     _validate_persisted_state(
         session,
         lotes=lotes,
@@ -1742,6 +2100,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print()  # noqa: T201
     print(report.format())  # noqa: T201
+    print(report.format_credenciais())  # noqa: T201
     print()  # noqa: T201
     print(f" Total de registros criados: {report.total_created}")  # noqa: T201
     print(f" Total de registros ja existentes: {report.total_existing}")  # noqa: T201

@@ -5,7 +5,16 @@ from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Index, Numeric, String
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    Enum,
+    ForeignKeyConstraint,
+    Index,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
@@ -22,6 +31,7 @@ class Pagamento(Base, TimestampMixin):
 
     Atributos:
         id: Identificador único (UUID).
+        organizacao_id: Organizacao dona do pagamento.
         valor: Valor do pagamento (USD).
         data_pagamento: Data do pagamento.
         data_vencimento: Data de vencimento.
@@ -41,6 +51,17 @@ class Pagamento(Base, TimestampMixin):
                 String(36),
                 primary_key=True,
                 default=lambda: str(uuid.uuid4()),
+            ),
+        ]
+    ]
+
+    organizacao_id: Mapped[
+        Annotated[
+            str,
+            mapped_column(
+                String(36),
+                nullable=False,
+                index=True,
             ),
         ]
     ]
@@ -113,7 +134,6 @@ class Pagamento(Base, TimestampMixin):
             str,
             mapped_column(
                 String(36),
-                ForeignKey("pedido.id", ondelete="RESTRICT"),
                 nullable=False,
                 unique=True,
                 index=True,
@@ -125,6 +145,7 @@ class Pagamento(Base, TimestampMixin):
     pedido: Mapped["Pedido"] = relationship(
         "Pedido",
         back_populates="pagamento",
+        foreign_keys="[Pagamento.pedido_id, Pagamento.organizacao_id]",
     )
 
     __table_args__ = (
@@ -133,8 +154,20 @@ class Pagamento(Base, TimestampMixin):
             name="ck_pagamento_status_enum",
         ),
         CheckConstraint("valor > 0", name="ck_pagamento_valor_positivo"),
+        ForeignKeyConstraint(
+            ["pedido_id", "organizacao_id"],
+            ["pedido.id", "pedido.organizacao_id"],
+            name="fk_pagamento_pedido_organizacao",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("id", "organizacao_id", name="uq_pagamento_id_organizacao"),
         Index("ix_pagamento_status_vencimento", "status", "data_vencimento"),
-        Index("ix_pagamento_pedido", "pedido_id"),
+        Index(
+            "ix_pagamento_organizacao_status_vencimento",
+            "organizacao_id",
+            "status",
+            "data_vencimento",
+        ),
     )
 
     def __repr__(self) -> str:

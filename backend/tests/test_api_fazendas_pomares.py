@@ -494,7 +494,7 @@ def test_listar_lotes_do_pomar(client, db):
     assert corpo["data"][0]["pomar_id"] == pomar.id
 
 
-def test_servico_pomar_rejeita_area_zerada_com_erro_de_dominio(db):
+def test_servico_pomar_rejeita_area_zerada_com_erro_de_dominio(contexto_admin, db):
     """No dominio, area zerada levanta `ValidationError`."""
     fazenda = criar_fazenda(db.session)
 

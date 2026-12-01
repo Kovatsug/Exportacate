@@ -10,6 +10,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import InstrumentedAttribute
 
 from app import db
+from app.auth.escopo import buscar_escopado, filtro_organizacao
 from app.exceptions import ConflictError, NotFoundError, ValidationError
 from app.models import Fazenda, LoteColheita, Pomar
 from app.schemas.validation import get_decimal, get_str, reject_unknown
@@ -31,6 +32,9 @@ class PomarService(BaseService):
 
     model = Pomar
 
+    #: Os pomares seguem o alcance de fazenda do usuario.
+    escopo_fazenda = True
+
     # ------------------------------------------------------------------
     # Consultas
     # ------------------------------------------------------------------
@@ -47,7 +51,7 @@ class PomarService(BaseService):
         order: str | None = None,
     ) -> tuple[list[Pomar], dict[str, int]]:
         """Lista pomares com filtros, ordenacao e paginacao."""
-        consulta = select(Pomar).join(Fazenda, Pomar.fazenda_id == Fazenda.id)
+        consulta = cls.base_query().join(Fazenda, Pomar.fazenda_id == Fazenda.id)
         if fazenda_id:
             consulta = consulta.where(Pomar.fazenda_id == fazenda_id.strip())
         if variedade:
@@ -75,14 +79,22 @@ class PomarService(BaseService):
         fazenda_ids = {pomar.fazenda_id for pomar in pomares}
         fazendas = {
             fazenda.id: fazenda
-            for fazenda in db.session.execute(select(Fazenda).where(Fazenda.id.in_(fazenda_ids)))
+            for fazenda in db.session.execute(
+                select(Fazenda).where(
+                    Fazenda.id.in_(fazenda_ids),
+                    filtro_organizacao(Fazenda.organizacao_id),
+                )
+            )
             .scalars()
             .all()
         }
         contagem_lotes = dict(
             db.session.execute(
                 select(LoteColheita.pomar_id, func.count())
-                .where(LoteColheita.pomar_id.in_(pomar_ids))
+                .where(
+                    LoteColheita.pomar_id.in_(pomar_ids),
+                    filtro_organizacao(LoteColheita.organizacao_id),
+                )
                 .group_by(LoteColheita.pomar_id)
             ).all()
         )
@@ -101,7 +113,8 @@ class PomarService(BaseService):
     # ------------------------------------------------------------------
     @classmethod
     def _fazenda(cls, fazenda_id: str) -> Fazenda:
-        fazenda = db.session.get(Fazenda, fazenda_id)
+        """Fazenda do pomar (respeitando o escopo do usuario)."""
+        fazenda = buscar_escopado(Fazenda, fazenda_id)
         if fazenda is None:
             raise NotFoundError("Fazenda nao encontrada.")
         return fazenda
@@ -121,7 +134,9 @@ class PomarService(BaseService):
         cls, fazenda_id: str, variedade: str, *, excluir_id: str | None = None
     ) -> None:
         consulta = select(Pomar.id).where(
-            Pomar.fazenda_id == fazenda_id, Pomar.variedade == variedade
+            Pomar.fazenda_id == fazenda_id,
+            Pomar.variedade == variedade,
+            Pomar.organizacao_id == cls.organizacao_id(),
         )
         if excluir_id is not None:
             consulta = consulta.where(Pomar.id != excluir_id)
@@ -139,6 +154,7 @@ class PomarService(BaseService):
         cls._garantir_variedade_unica(fazenda.id, variedade)
 
         pomar = Pomar(
+            organizacao_id=cls.organizacao_id(),
             fazenda_id=fazenda.id,
             variedade=variedade,
             area_hectares=area,
@@ -170,7 +186,12 @@ class PomarService(BaseService):
         """Exclui um pomar sem lotes vinculados."""
         pomar = cls.obter(entity_id)
         lotes = db.session.execute(
-            select(func.count()).select_from(LoteColheita).where(LoteColheita.pomar_id == pomar.id)
+            select(func.count())
+            .select_from(LoteColheita)
+            .where(
+                LoteColheita.pomar_id == pomar.id,
+                filtro_organizacao(LoteColheita.organizacao_id),
+            )
         ).scalar_one()
         if lotes:
             raise ConflictError("Pomar possui lotes vinculados e nao pode ser excluido.")

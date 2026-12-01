@@ -14,6 +14,8 @@ from typing import Any
 from sqlalchemy import func, select
 
 from app import db
+from app.auth.contexto import contexto_atual
+from app.auth.escopo import filtro_organizacao
 from app.models import (
     ClienteImportador,
     DocumentoExportacao,
@@ -33,6 +35,23 @@ from app.services.quantidades import dias_de_atraso, pagamento_em_atraso
 STATUS_NAO_INSPECIONADO = "NAO_INSPECIONADO"
 
 
+def _organizacao_id() -> str:
+    """Organizacao ativa (as agregacoes do dashboard sao escopadas por ela).
+
+    Usa `id_organizacao()` (que le o *identity map* sem tocar o banco):
+    acessar `organizacao.id` pode recarregar o objeto quando ele esta
+    expirado (apos um `commit`/`rollback`), o que emite um SELECT extra e
+    reentra no hook `do_orm_execute`.
+    """
+    from app.auth.contexto import id_organizacao
+
+    if contexto_atual().organizacao is None:
+        from app.exceptions import AuthorizationError
+
+        raise AuthorizationError("Organizacao ativa nao informada.")
+    return id_organizacao(contexto_atual())
+
+
 def _resultado_atual_do_lote(lote_id: str) -> str | None:
     """Resultado da inspecao mais recente de um lote."""
     return db.session.execute(
@@ -49,11 +68,12 @@ def _resultado_atual_do_lote(lote_id: str) -> str | None:
 
 def _lotes_com_status() -> list[dict[str, Any]]:
     """Lista de lotes com quantidade colhida, status de qualidade e qtd embalada."""
+    organizacao_id = _organizacao_id()
     pesos_embalados: dict[str, Any] = dict(
         db.session.execute(
-            select(lote_embalagem.c.lote_id, func.sum(lote_embalagem.c.quantidade_kg)).group_by(
-                lote_embalagem.c.lote_id
-            )
+            select(lote_embalagem.c.lote_id, func.sum(lote_embalagem.c.quantidade_kg))
+            .where(lote_embalagem.c.organizacao_id == organizacao_id)
+            .group_by(lote_embalagem.c.lote_id)
         ).all()
     )
     lotes = db.session.execute(
@@ -62,7 +82,7 @@ def _lotes_com_status() -> list[dict[str, Any]]:
             LoteColheita.pomar_id,
             LoteColheita.variedade,
             LoteColheita.quantidade_kg,
-        )
+        ).where(LoteColheita.organizacao_id == organizacao_id)
     ).all()
 
     resultado: list[dict[str, Any]] = []
@@ -129,7 +149,10 @@ def resumo() -> dict[str, Any]:
                 db.session.execute(
                     select(
                         func.coalesce(func.sum(embarque_pedido.c.quantidade_atendida_kg), 0)
-                    ).where(embarque_pedido.c.pedido_id == pedido.id)
+                    ).where(
+                        embarque_pedido.c.pedido_id == pedido.id,
+                        filtro_organizacao(embarque_pedido.c.organizacao_id),
+                    )
                 ).scalar_one()
                 or 0
             )
@@ -145,10 +168,18 @@ def resumo() -> dict[str, Any]:
         contagem_status[embarque.status.value] += 1
 
     total_documentos = db.session.execute(
-        select(func.count()).select_from(DocumentoExportacao)
+        select(func.count())
+        .select_from(DocumentoExportacao)
+        .where(DocumentoExportacao.organizacao_id == _organizacao_id())
     ).scalar_one()
     embarques_com_documentos = set(
-        db.session.execute(select(DocumentoExportacao.embarque_id).distinct()).scalars().all()
+        db.session.execute(
+            select(DocumentoExportacao.embarque_id)
+            .where(DocumentoExportacao.organizacao_id == _organizacao_id())
+            .distinct()
+        )
+        .scalars()
+        .all()
     )
     embarques_sem_documentacao = sum(
         1 for embarque in embarques if embarque.id not in embarques_com_documentos
@@ -298,7 +329,13 @@ def producao(fazenda_id: str | None = None) -> list[dict[str, Any]]:
 
 def pedidos() -> list[dict[str, Any]]:
     """Pedidos agrupados por cliente, com totais de quantidade e valor."""
-    cliente_ids = db.session.execute(select(Pedido.cliente_id).distinct()).scalars().all()
+    cliente_ids = (
+        db.session.execute(
+            select(Pedido.cliente_id).where(Pedido.organizacao_id == _organizacao_id()).distinct()
+        )
+        .scalars()
+        .all()
+    )
     clientes = (
         {
             cliente.id: cliente
@@ -320,7 +357,10 @@ def pedidos() -> list[dict[str, Any]]:
                 db.session.execute(
                     select(
                         func.coalesce(func.sum(embarque_pedido.c.quantidade_atendida_kg), 0)
-                    ).where(embarque_pedido.c.pedido_id == pedido.id)
+                    ).where(
+                        embarque_pedido.c.pedido_id == pedido.id,
+                        filtro_organizacao(embarque_pedido.c.organizacao_id),
+                    )
                 ).scalar_one()
                 or 0
             )
@@ -349,16 +389,16 @@ def embarques() -> dict[str, Any]:
     """Embarques com peso, pedidos atendidos e situacao de documentacao."""
     documentos_por_embarque = dict(
         db.session.execute(
-            select(DocumentoExportacao.embarque_id, func.count()).group_by(
-                DocumentoExportacao.embarque_id
-            )
+            select(DocumentoExportacao.embarque_id, func.count())
+            .where(DocumentoExportacao.organizacao_id == _organizacao_id())
+            .group_by(DocumentoExportacao.embarque_id)
         ).all()
     )
     peso_por_embarque = dict(
         db.session.execute(
-            select(Embalagem.embarque_id, func.sum(Embalagem.peso_total_kg)).group_by(
-                Embalagem.embarque_id
-            )
+            select(Embalagem.embarque_id, func.sum(Embalagem.peso_total_kg))
+            .where(Embalagem.organizacao_id == _organizacao_id())
+            .group_by(Embalagem.embarque_id)
         ).all()
     )
 

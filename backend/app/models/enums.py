@@ -48,3 +48,16 @@ class TipoDocumentoExportacao(enum.StrEnum):
     CERTIFICADO_FITOSSANITARIO = "CERTIFICADO_FITOSSANITARIO"
     INVOICE = "INVOICE"
     NOTA_FISCAL = "NOTA_FISCAL"
+
+
+class StatusAtribuicao(enum.StrEnum):
+    """Status de uma atribuição de inspeção de qualidade.
+
+    `PENDENTE`: a inspeção foi atribuída e ainda não foi registrada.
+    `CONCLUIDA`: a inspeção foi registrada pelo responsável.
+    `CANCELADA`: a atribuição foi cancelada antes da conclusão.
+    """
+
+    PENDENTE = "PENDENTE"
+    CONCLUIDA = "CONCLUIDA"
+    CANCELADA = "CANCELADA"

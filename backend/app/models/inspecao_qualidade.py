@@ -5,7 +5,17 @@ from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Index, Numeric, String, Text
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    Enum,
+    ForeignKeyConstraint,
+    Index,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
@@ -13,6 +23,7 @@ from .enums import ResultadoInspecao
 
 if TYPE_CHECKING:
     from .funcionario import Funcionario
+    from .inspecao_atribuicao import InspecaoAtribuicao
     from .lote_colheita import LoteColheita
 
 
@@ -24,12 +35,13 @@ class InspecaoQualidade(Base, TimestampMixin):
 
     Atributos:
         id: Identificador único (UUID).
+        organizacao_id: Organizacao dona da inspecao.
         classificacao: Classificação do lote (tamanho, maturação, etc.).
         percentual_defeitos: Percentual de defeitos encontrado (0-100).
         resultado: Resultado da inspeção (APROVADO/REPROVADO).
         observacoes: Observações livres do inspetor.
         data_inspecao: Data da inspeção.
-        lote_id: FK para LoteColheita.
+        lote_id: FK para LoteColheita (composta com organizacao_id).
         inspetor_id: FK para Funcionario (inspetor).
         lote: Relacionamento N:1 com LoteColheita.
         inspetor: Relacionamento N:1 com Funcionario.
@@ -44,6 +56,17 @@ class InspecaoQualidade(Base, TimestampMixin):
                 String(36),
                 primary_key=True,
                 default=lambda: str(uuid.uuid4()),
+            ),
+        ]
+    ]
+
+    organizacao_id: Mapped[
+        Annotated[
+            str,
+            mapped_column(
+                String(36),
+                nullable=False,
+                index=True,
             ),
         ]
     ]
@@ -104,7 +127,6 @@ class InspecaoQualidade(Base, TimestampMixin):
             str,
             mapped_column(
                 String(36),
-                ForeignKey("lote_colheita.id", ondelete="RESTRICT"),
                 nullable=False,
                 index=True,
             ),
@@ -116,7 +138,6 @@ class InspecaoQualidade(Base, TimestampMixin):
             str,
             mapped_column(
                 String(36),
-                ForeignKey("funcionario.id", ondelete="RESTRICT"),
                 nullable=False,
                 index=True,
             ),
@@ -127,11 +148,22 @@ class InspecaoQualidade(Base, TimestampMixin):
     lote: Mapped["LoteColheita"] = relationship(
         "LoteColheita",
         back_populates="inspecoes",
+        foreign_keys="[InspecaoQualidade.lote_id, InspecaoQualidade.organizacao_id]",
     )
 
     inspetor: Mapped["Funcionario"] = relationship(
         "Funcionario",
         back_populates="inspecoes_realizadas",
+        foreign_keys="[InspecaoQualidade.inspetor_id, InspecaoQualidade.organizacao_id]",
+        viewonly=True,
+    )
+
+    atribuicao: Mapped["InspecaoAtribuicao | None"] = relationship(
+        "InspecaoAtribuicao",
+        back_populates="inspecao",
+        foreign_keys="[InspecaoAtribuicao.inspecao_id, InspecaoAtribuicao.organizacao_id]",
+        uselist=False,
+        viewonly=True,
     )
 
     __table_args__ = (
@@ -143,8 +175,22 @@ class InspecaoQualidade(Base, TimestampMixin):
             "resultado IN ('APROVADO', 'REPROVADO')",
             name="ck_inspecao_qualidade_resultado_enum",
         ),
+        ForeignKeyConstraint(
+            ["lote_id", "organizacao_id"],
+            ["lote_colheita.id", "lote_colheita.organizacao_id"],
+            name="fk_inspecao_qualidade_lote_organizacao",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["inspetor_id", "organizacao_id"],
+            ["funcionario.id", "funcionario.organizacao_id"],
+            name="fk_inspecao_qualidade_inspetor_organizacao",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("id", "organizacao_id", name="uq_inspecao_qualidade_id_organizacao"),
         Index("ix_inspecao_lote_data", "lote_id", "data_inspecao"),
         Index("ix_inspecao_resultado_data", "resultado", "data_inspecao"),
+        Index("ix_inspecao_organizacao_lote_data", "organizacao_id", "lote_id", "data_inspecao"),
     )
 
     def __repr__(self) -> str:

@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select
 
 from app import db
+from app.auth.escopo import buscar_escopado, filtro_organizacao
 from app.exceptions import BusinessRuleError, ConflictError, NotFoundError, ValidationError
 from app.models import Pagamento, Pedido
 from app.models.enums import StatusPagamento
@@ -54,9 +55,17 @@ class PagamentoService(BaseService):
 
     model = Pagamento
 
+    #: Pagamentos sao dados de escopo organizacao.
+    escopo_fazenda = False
+
     @classmethod
     def _pedidos(cls) -> dict[str, Pedido]:
-        return {pedido.id: pedido for pedido in db.session.execute(select(Pedido)).scalars()}
+        return {
+            pedido.id: pedido
+            for pedido in db.session.execute(
+                select(Pedido).where(filtro_organizacao(Pedido.organizacao_id))
+            ).scalars()
+        }
 
     @classmethod
     def _serializar(cls, pagamento: Pagamento, pedidos: dict[str, Pedido]) -> dict[str, Any]:
@@ -98,7 +107,7 @@ class PagamentoService(BaseService):
         sort: str | None = None,
         order: str | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-        consulta = select(Pagamento)
+        consulta = cls.base_query()
 
         if status:
             status_enum = get_enum({"status": status}, "status", StatusPagamento)
@@ -157,12 +166,17 @@ class PagamentoService(BaseService):
     def criar(cls, dados: dict[str, Any]) -> dict[str, Any]:
         reject_unknown(dados, CAMPOS)
         pedido_id = get_str(dados, "pedido_id", max_length=36)
-        pedido = db.session.get(Pedido, pedido_id)
+        pedido = buscar_escopado(Pedido, pedido_id)
         if pedido is None:
             raise NotFoundError("Pedido nao encontrado.", details={"pedido_id": "Inexistente."})
 
         existente = db.session.execute(
-            select(func.count()).select_from(Pagamento).where(Pagamento.pedido_id == pedido.id)
+            select(func.count())
+            .select_from(Pagamento)
+            .where(
+                Pagamento.pedido_id == pedido.id,
+                filtro_organizacao(Pagamento.organizacao_id),
+            )
         ).scalar_one()
         if existente:
             raise ConflictError(
@@ -196,6 +210,7 @@ class PagamentoService(BaseService):
             )
 
         pagamento = Pagamento(
+            organizacao_id=cls.organizacao_id(),
             pedido_id=pedido.id,
             valor=valor,
             data_vencimento=get_date(dados, "data_vencimento"),
@@ -221,7 +236,7 @@ class PagamentoService(BaseService):
                 details={"pedido_id": "Imoveis entre pedidos."},
             )
         pagamento = cls.get_or_404(pagamento_id, message="Pagamento nao encontrado.")
-        pedido = db.session.get(Pedido, pagamento.pedido_id)
+        pedido = buscar_escopado(Pedido, pagamento.pedido_id)
         quitado = pagamento.status is StatusPagamento.PAGO
 
         if "valor" in dados:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, request
 
+from app.auth.decorators import requer_permissao
 from app.routes.helpers import criado, json_body, ok, sem_conteudo
 from app.serializers import (
     serialize_embalagem,
@@ -21,6 +22,7 @@ bp = Blueprint("lotes", __name__, url_prefix="/lotes")
 
 
 @bp.get("")
+@requer_permissao("lotes:ler")
 def listar():
     """Lista paginada de lotes de colheita."""
     page, per_page = parse_pagination(request.args)
@@ -42,6 +44,7 @@ def listar():
 
 
 @bp.post("")
+@requer_permissao("lotes:gerenciar")
 def criar():
     """Cria um lote de colheita."""
     lote = LoteService.criar(json_body())
@@ -50,6 +53,7 @@ def criar():
 
 
 @bp.get("/<lote_id>")
+@requer_permissao("lotes:ler")
 def obter(lote_id: str):
     """Detalhe de um lote de colheita."""
     lote = LoteService.obter(lote_id)
@@ -58,6 +62,7 @@ def obter(lote_id: str):
 
 
 @bp.put("/<lote_id>")
+@requer_permissao("lotes:gerenciar")
 def atualizar(lote_id: str):
     """Atualiza um lote de colheita."""
     lote = LoteService.atualizar(lote_id, json_body())
@@ -66,6 +71,7 @@ def atualizar(lote_id: str):
 
 
 @bp.delete("/<lote_id>")
+@requer_permissao("lotes:gerenciar")
 def excluir(lote_id: str):
     """Exclui um lote de colheita."""
     LoteService.excluir(lote_id)
@@ -73,6 +79,7 @@ def excluir(lote_id: str):
 
 
 @bp.get("/<lote_id>/inspecoes")
+@requer_permissao("inspecoes:ler")
 def listar_inspecoes(lote_id: str):
     """Historico de inspecoes do lote."""
     LoteService.obter(lote_id)
@@ -92,6 +99,7 @@ def listar_inspecoes(lote_id: str):
 
 
 @bp.get("/<lote_id>/embalagens")
+@requer_permissao("embalagens:ler")
 def listar_embalagens(lote_id: str):
     """Embalagens que contem o lote."""
     page, per_page = parse_pagination(request.args)
@@ -109,6 +117,7 @@ def listar_embalagens(lote_id: str):
 
 
 @bp.get("/<lote_id>/historico")
+@requer_permissao("lotes:ler")
 def historico(lote_id: str):
     """Linha do tempo do lote: pomar, inspecoes, embalagens e embarques."""
     dados = LoteService.historico(lote_id)

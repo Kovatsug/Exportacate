@@ -5,7 +5,15 @@ from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import CheckConstraint, Date, ForeignKey, Index, Numeric, String
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    ForeignKeyConstraint,
+    Index,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .associations import embarque_pedido
@@ -26,10 +34,11 @@ class Pedido(Base, TimestampMixin):
 
     Atributos:
         id: Identificador único (UUID).
+        organizacao_id: Organizacao dona do pedido.
         quantidade_solicitada_kg: Quantidade solicitada em kg.
         preco_acordado_por_kg: Preço acordado por kg (USD).
         prazo_entrega: Data limite para entrega.
-        cliente_id: FK para ClienteImportador.
+        cliente_id: FK para ClienteImportador (composta com organizacao_id).
         cliente: Relacionamento N:1 com ClienteImportador.
         embarques: Relacionamento N:N com Embarque via tabela associativa.
         pagamento: Relacionamento 1:1 com Pagamento.
@@ -44,6 +53,17 @@ class Pedido(Base, TimestampMixin):
                 String(36),
                 primary_key=True,
                 default=lambda: str(uuid.uuid4()),
+            ),
+        ]
+    ]
+
+    organizacao_id: Mapped[
+        Annotated[
+            str,
+            mapped_column(
+                String(36),
+                nullable=False,
+                index=True,
             ),
         ]
     ]
@@ -85,7 +105,6 @@ class Pedido(Base, TimestampMixin):
             str,
             mapped_column(
                 String(36),
-                ForeignKey("cliente_importador.id", ondelete="RESTRICT"),
                 nullable=False,
                 index=True,
             ),
@@ -96,6 +115,7 @@ class Pedido(Base, TimestampMixin):
     cliente: Mapped["ClienteImportador"] = relationship(
         "ClienteImportador",
         back_populates="pedidos",
+        foreign_keys="[Pedido.cliente_id, Pedido.organizacao_id]",
     )
 
     # N:N com Embarque via tabela associativa
@@ -112,6 +132,7 @@ class Pedido(Base, TimestampMixin):
         back_populates="pedido",
         uselist=False,
         lazy="joined",
+        foreign_keys="[Pagamento.pedido_id, Pagamento.organizacao_id]",
     )
 
     __table_args__ = (
@@ -123,7 +144,17 @@ class Pedido(Base, TimestampMixin):
             "preco_acordado_por_kg > 0",
             name="ck_pedido_preco_acordado_por_kg_positivo",
         ),
+        ForeignKeyConstraint(
+            ["cliente_id", "organizacao_id"],
+            ["cliente_importador.id", "cliente_importador.organizacao_id"],
+            name="fk_pedido_cliente_organizacao",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("id", "organizacao_id", name="uq_pedido_id_organizacao"),
         Index("ix_pedido_cliente_prazo", "cliente_id", "prazo_entrega"),
+        Index(
+            "ix_pedido_organizacao_cliente_prazo", "organizacao_id", "cliente_id", "prazo_entrega"
+        ),
     )
 
     def __repr__(self) -> str:

@@ -11,6 +11,10 @@ def test_exemplo(client, db):
 
 Todas as factories aceitam `**overrides` para ajustar campos especificos.
 Nomes/identificadores sao unicos por execucao para nao violar restricoes unique.
+
+**Multi-tenancy**: toda entidade de negocio pertence a uma organizacao. As
+factories usam a organizacao padrao do teste (criada sob demanda) e aceitam
+`organizacao=<Organizacao>` para criar dados de outro tenant.
 """
 
 from __future__ import annotations
@@ -20,8 +24,10 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth.senhas import gerar_hash_senha
 from app.models import (
     ClienteImportador,
     Embalagem,
@@ -30,24 +36,192 @@ from app.models import (
     Funcionario,
     InspecaoQualidade,
     LoteColheita,
+    Organizacao,
     Pagamento,
+    Papel,
     Pedido,
     Pomar,
     ResultadoInspecao,
     StatusEmbarque,
     StatusPagamento,
     TipoEmbalagem,
+    Usuario,
+    UsuarioFazenda,
+    UsuarioOrganizacao,
+    UsuarioPlataforma,
 )
 from app.models.enums import CargoFuncionario
+
+#: Senha usada pelos usuarios de teste (cumpre a politica minima).
+SENHA_TESTE = "SenhaTeste123"
+
+#: Slugs das organizacoes criadas pelas factories.
+_SLUGS_CRIADOS: set[str] = set()
 
 
 def _suffix() -> str:
     return uuid.uuid4().hex[:8]
 
 
-def criar_fazenda(session: Session, **overrides: Any) -> Fazenda:
-    """Cria uma Fazenda."""
+# ---------------------------------------------------------------------------
+# Organizacao e identidade
+# ---------------------------------------------------------------------------
+def criar_organizacao(session: Session, **overrides: Any) -> Organizacao:
+    """Cria uma Organizacao."""
     dados: dict[str, Any] = {
+        "nome": f"Organizacao {_suffix()}",
+        "slug": f"org-{_suffix()}",
+        "documento": f"CNPJ {_suffix()}",
+        "ativo": True,
+    }
+    dados.update(overrides)
+    organizacao = Organizacao(**dados)
+    session.add(organizacao)
+    session.commit()
+    _SLUGS_CRIADOS.add(organizacao.slug)
+    return organizacao
+
+
+def organizacao_padrao(session: Session) -> Organizacao:
+    """Organizacao usada pelas factories (criada sob demanda).
+
+    A organizacao padrao e sempre a primeira do banco de teste; assim, as
+    factories chamadas sem `organizacao=` criam dados no mesmo tenant das
+    entidades criadas antes.
+    """
+    organizacao = (
+        session.execute(select(Organizacao).order_by(Organizacao.created_at, Organizacao.id))
+        .scalars()
+        .first()
+    )
+    if organizacao is None:
+        organizacao = criar_organizacao(session)
+    return organizacao
+
+
+def criar_papel(session: Session, codigo: str, **overrides: Any) -> Papel:
+    """Cria (ou reaproveita) um papel do catalogo."""
+    from app.auth.permissions import definicao_papel
+
+    definicao = definicao_papel(codigo)
+    papel = session.execute(select(Papel).where(Papel.codigo == codigo)).scalars().first()
+    if papel is not None:
+        return papel
+    dados: dict[str, Any] = {
+        "codigo": codigo,
+        "nome": definicao.nome if definicao else codigo,
+        "nivel": definicao.nivel if definicao else 2,
+        "escopo": definicao.escopo if definicao else "ORGANIZACAO",
+        "descricao": definicao.descricao if definicao else None,
+        "ativo": True,
+    }
+    dados.update(overrides)
+    papel = Papel(**dados)
+    session.add(papel)
+    session.commit()
+    return papel
+
+
+def criar_usuario(
+    session: Session,
+    *,
+    nome: str | None = None,
+    email: str | None = None,
+    senha: str = SENHA_TESTE,
+    ativo: bool = True,
+    deve_trocar_senha: bool = False,
+    **overrides: Any,
+) -> Usuario:
+    """Cria um Usuario (conta de login)."""
+    dados: dict[str, Any] = {
+        "nome": nome or f"Usuario {_suffix()}",
+        "email": email or f"usuario_{_suffix()}@exportacate.com.br",
+        "senha_hash": gerar_hash_senha(senha),
+        "ativo": ativo,
+        "deve_trocar_senha": deve_trocar_senha,
+    }
+    dados.update(overrides)
+    usuario = Usuario(**dados)
+    session.add(usuario)
+    session.commit()
+    return usuario
+
+
+def vincular_organizacao(
+    session: Session,
+    usuario: Usuario,
+    organizacao: Organizacao | None = None,
+    papel: str = "ADMIN_ORGANIZACAO",
+) -> UsuarioOrganizacao:
+    """Vincula um usuario a uma organizacao com um papel."""
+    if organizacao is None:
+        organizacao = organizacao_padrao(session)
+    papel_registro = criar_papel(session, papel)
+    vinculo = UsuarioOrganizacao(
+        usuario_id=usuario.id,
+        organizacao_id=organizacao.id,
+        papel_id=papel_registro.id,
+        ativo=True,
+    )
+    session.add(vinculo)
+    session.commit()
+    return vinculo
+
+
+def vincular_fazenda(
+    session: Session,
+    usuario: Usuario,
+    fazenda: Fazenda,
+    papel: str = "OPERADOR",
+) -> UsuarioFazenda:
+    """Vincula um usuario a uma fazenda com um papel."""
+    papel_registro = criar_papel(session, papel)
+    vinculo = UsuarioFazenda(
+        usuario_id=usuario.id,
+        organizacao_id=fazenda.organizacao_id,
+        fazenda_id=fazenda.id,
+        papel_id=papel_registro.id,
+        ativo=True,
+    )
+    session.add(vinculo)
+    session.commit()
+    return vinculo
+
+
+def criar_admin_plataforma(
+    session: Session,
+    *,
+    organizacao: Organizacao | None = None,
+    **overrides: Any,
+) -> tuple[Usuario, UsuarioPlataforma]:
+    """Cria o administrador da plataforma (vinculo separado)."""
+    if organizacao is None:
+        organizacao = organizacao_padrao(session)
+    usuario = criar_usuario(session, **overrides)
+    papel = criar_papel(session, "ADMIN_PLATAFORMA")
+    vinculo = UsuarioPlataforma(
+        usuario_id=usuario.id,
+        papel_id=papel.id,
+        ativo=True,
+    )
+    session.add(vinculo)
+    session.commit()
+    return usuario, vinculo
+
+
+# ---------------------------------------------------------------------------
+# Entidades de negocio
+# ---------------------------------------------------------------------------
+def criar_fazenda(
+    session: Session,
+    organizacao: Organizacao | None = None,
+    **overrides: Any,
+) -> Fazenda:
+    """Cria uma Fazenda."""
+    if organizacao is None:
+        organizacao = organizacao_padrao(session)
+    dados: dict[str, Any] = {
+        "organizacao_id": organizacao.id,
         "nome": f"Fazenda {_suffix()}",
         "localizacao": "Mogi Mirim, SP, Brasil",
         "produtor_responsavel": "Produtor Teste",
@@ -59,11 +233,16 @@ def criar_fazenda(session: Session, **overrides: Any) -> Fazenda:
     return fazenda
 
 
-def criar_pomar(session: Session, fazenda: Fazenda | None = None, **overrides: Any) -> Pomar:
+def criar_pomar(
+    session: Session,
+    fazenda: Fazenda | None = None,
+    **overrides: Any,
+) -> Pomar:
     """Cria um Pomar (cria a Fazenda se nao for informada)."""
     if fazenda is None:
         fazenda = criar_fazenda(session)
     dados: dict[str, Any] = {
+        "organizacao_id": fazenda.organizacao_id,
         "fazenda_id": fazenda.id,
         "variedade": f"Variedade {_suffix()}",
         "area_hectares": Decimal("10.00"),
@@ -78,10 +257,14 @@ def criar_pomar(session: Session, fazenda: Fazenda | None = None, **overrides: A
 def criar_funcionario(
     session: Session,
     cargo: CargoFuncionario = CargoFuncionario.INSPECTOR,
+    organizacao: Organizacao | None = None,
     **overrides: Any,
 ) -> Funcionario:
     """Cria um Funcionario."""
+    if organizacao is None:
+        organizacao = organizacao_padrao(session)
     dados: dict[str, Any] = {
+        "organizacao_id": organizacao.id,
         "nome": f"Funcionario {_suffix()}",
         "cargo": cargo,
         "email": f"funcionario_{_suffix()}@exportacate.com.br",
@@ -99,6 +282,7 @@ def criar_lote(session: Session, pomar: Pomar | None = None, **overrides: Any) -
     if pomar is None:
         pomar = criar_pomar(session)
     dados: dict[str, Any] = {
+        "organizacao_id": pomar.organizacao_id,
         "pomar_id": pomar.id,
         "data_colheita": date(2026, 8, 18),
         "quantidade_kg": Decimal("1000.00"),
@@ -124,6 +308,7 @@ def criar_inspecao(
     if inspetor is None:
         inspetor = criar_funcionario(session, CargoFuncionario.INSPECTOR)
     dados: dict[str, Any] = {
+        "organizacao_id": lote.organizacao_id,
         "lote_id": lote.id,
         "inspetor_id": inspetor.id,
         "classificacao": "Grau 1 - Premium",
@@ -139,9 +324,16 @@ def criar_inspecao(
     return inspecao
 
 
-def criar_cliente(session: Session, **overrides: Any) -> ClienteImportador:
+def criar_cliente(
+    session: Session,
+    organizacao: Organizacao | None = None,
+    **overrides: Any,
+) -> ClienteImportador:
     """Cria um ClienteImportador."""
+    if organizacao is None:
+        organizacao = organizacao_padrao(session)
     dados: dict[str, Any] = {
+        "organizacao_id": organizacao.id,
         "nome": f"Cliente {_suffix()}",
         "pais": "Estados Unidos",
         "contato_nome": "Contato Teste",
@@ -165,6 +357,7 @@ def criar_pedido(
     if cliente is None:
         cliente = criar_cliente(session)
     dados: dict[str, Any] = {
+        "organizacao_id": cliente.organizacao_id,
         "cliente_id": cliente.id,
         "quantidade_solicitada_kg": Decimal("1000.00"),
         "preco_acordado_por_kg": Decimal("3.5000"),
@@ -186,6 +379,7 @@ def criar_embarque(
     if responsavel is None:
         responsavel = criar_funcionario(session, CargoFuncionario.RESPONSAVEL_EMBARQUE)
     dados: dict[str, Any] = {
+        "organizacao_id": responsavel.organizacao_id,
         "data_saida": date.today(),
         "data_prevista_chegada": date.today() + timedelta(days=15),
         "transportadora": "Transportadora Teste",
@@ -210,6 +404,7 @@ def criar_embalagem(
     if embarque is None:
         embarque = criar_embarque(session)
     dados: dict[str, Any] = {
+        "organizacao_id": embarque.organizacao_id,
         "embarque_id": embarque.id,
         "tipo": TipoEmbalagem.CAIXA,
         "peso_total_kg": Decimal("0.00"),
@@ -235,6 +430,7 @@ def criar_pagamento(
         str(pedido.preco_acordado_por_kg)
     )
     dados: dict[str, Any] = {
+        "organizacao_id": pedido.organizacao_id,
         "pedido_id": pedido.id,
         "valor": valor.quantize(Decimal("0.01")),
         "data_vencimento": date.today() + timedelta(days=30),

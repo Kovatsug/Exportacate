@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, request
 
+from app.auth.decorators import requer_permissao
 from app.routes.helpers import criado, json_body, ok, sem_conteudo
 from app.serializers import serialize_inspecao, serialize_lote
 from app.services.inspecao_service import InspecaoService
@@ -14,6 +15,7 @@ bp = Blueprint("inspecoes", __name__, url_prefix="/inspecoes")
 
 
 @bp.get("")
+@requer_permissao("inspecoes:ler")
 def listar():
     """Lista paginada de inspecoes de qualidade."""
     page, per_page = parse_pagination(request.args)
@@ -36,6 +38,7 @@ def listar():
 
 
 @bp.post("")
+@requer_permissao("inspecoes:registrar")
 def criar():
     """Registra uma inspecao de qualidade."""
     inspecao = InspecaoService.criar(json_body())
@@ -44,6 +47,7 @@ def criar():
 
 
 @bp.get("/<inspecao_id>")
+@requer_permissao("inspecoes:ler")
 def obter(inspecao_id: str):
     """Detalhe de uma inspecao de qualidade."""
     inspecao = InspecaoService.obter(inspecao_id)
@@ -52,6 +56,7 @@ def obter(inspecao_id: str):
 
 
 @bp.put("/<inspecao_id>")
+@requer_permissao("inspecoes:gerenciar")
 def atualizar(inspecao_id: str):
     """Atualiza uma inspecao de qualidade."""
     inspecao = InspecaoService.atualizar(inspecao_id, json_body())
@@ -60,6 +65,7 @@ def atualizar(inspecao_id: str):
 
 
 @bp.delete("/<inspecao_id>")
+@requer_permissao("inspecoes:gerenciar")
 def excluir(inspecao_id: str):
     """Exclui uma inspecao de qualidade."""
     InspecaoService.excluir(inspecao_id)
@@ -67,6 +73,7 @@ def excluir(inspecao_id: str):
 
 
 @bp.get("/<inspecao_id>/lote")
+@requer_permissao("inspecoes:ler")
 def obter_lote(inspecao_id: str):
     """Lote inspecionado."""
     inspecao = InspecaoService.obter(inspecao_id)

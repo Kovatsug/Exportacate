@@ -4,7 +4,15 @@ import uuid
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import CheckConstraint, Enum, ForeignKey, Index, Numeric, String
+from sqlalchemy import (
+    CheckConstraint,
+    Enum,
+    ForeignKeyConstraint,
+    Index,
+    Numeric,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .associations import lote_embalagem
@@ -24,10 +32,11 @@ class Embalagem(Base, TimestampMixin):
 
     Atributos:
         id: Identificador único (UUID).
+        organizacao_id: Organizacao dona da embalagem.
         tipo: Tipo de embalagem (CAIXA/PALETE).
         peso_total_kg: Peso total da embalagem em kg.
         quantidade_unidades: Quantidade de unidades (caixas) no palete, se aplicável.
-        embarcacao_id: FK para Embarque.
+        embarque_id: FK para Embarque (composta com organizacao_id).
         embarque: Relacionamento N:1 com Embarque.
         lotes: Relacionamento N:N com LoteColheita via tabela associativa.
     """
@@ -41,6 +50,17 @@ class Embalagem(Base, TimestampMixin):
                 String(36),
                 primary_key=True,
                 default=lambda: str(uuid.uuid4()),
+            ),
+        ]
+    ]
+
+    organizacao_id: Mapped[
+        Annotated[
+            str,
+            mapped_column(
+                String(36),
+                nullable=False,
+                index=True,
             ),
         ]
     ]
@@ -80,7 +100,6 @@ class Embalagem(Base, TimestampMixin):
             str,
             mapped_column(
                 String(36),
-                ForeignKey("embarque.id", ondelete="RESTRICT"),
                 nullable=False,
                 index=True,
             ),
@@ -91,6 +110,7 @@ class Embalagem(Base, TimestampMixin):
     embarque: Mapped["Embarque"] = relationship(
         "Embarque",
         back_populates="embalagens",
+        foreign_keys="[Embalagem.embarque_id, Embalagem.organizacao_id]",
     )
 
     # N:N com LoteColheita via tabela associativa
@@ -105,7 +125,15 @@ class Embalagem(Base, TimestampMixin):
         CheckConstraint("tipo IN ('CAIXA', 'PALETE')", name="ck_embalagem_tipo_enum"),
         # A embalagem nasce com peso 0.00 (sem lotes) e e recalculada pela API.
         CheckConstraint("peso_total_kg >= 0", name="ck_embalagem_peso_total_kg_nao_negativo"),
+        ForeignKeyConstraint(
+            ["embarque_id", "organizacao_id"],
+            ["embarque.id", "embarque.organizacao_id"],
+            name="fk_embalagem_embarque_organizacao",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("id", "organizacao_id", name="uq_embalagem_id_organizacao"),
         Index("ix_embalagem_embarque_tipo", "embarque_id", "tipo"),
+        Index("ix_embalagem_organizacao_embarque", "organizacao_id", "embarque_id"),
     )
 
     def __repr__(self) -> str:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, request
 
+from app.auth.decorators import requer_permissao
 from app.models.enums import StatusEmbarque
 from app.routes.helpers import criado, json_body, ok, sem_conteudo
 from app.schemas.logistica import (
@@ -20,6 +21,7 @@ bp = Blueprint("embarques", __name__, url_prefix="/embarques")
 
 
 @bp.get("")
+@requer_permissao("embarques:ler")
 def listar():
     """Lista paginada de embarques."""
     page, per_page = parse_pagination(request.args)
@@ -41,6 +43,7 @@ def listar():
 
 
 @bp.post("")
+@requer_permissao("embarques:gerenciar")
 def criar():
     """Cria um embarque (e vincula pedidos, se informados)."""
     payload = parse_embarque(json_body())
@@ -49,6 +52,7 @@ def criar():
 
 
 @bp.get("/<embarque_id>")
+@requer_permissao("embarques:ler")
 def obter(embarque_id: str):
     """Detalhe de um embarque."""
     embarque, extras = EmbarqueService.obter(embarque_id)
@@ -56,6 +60,7 @@ def obter(embarque_id: str):
 
 
 @bp.put("/<embarque_id>")
+@requer_permissao("embarques:gerenciar")
 def atualizar(embarque_id: str):
     """Atualiza um embarque."""
     payload = parse_embarque(json_body(), parcial=True)
@@ -64,6 +69,7 @@ def atualizar(embarque_id: str):
 
 
 @bp.delete("/<embarque_id>")
+@requer_permissao("embarques:gerenciar")
 def excluir(embarque_id: str):
     """Exclui um embarque."""
     EmbarqueService.excluir(embarque_id)
@@ -71,6 +77,7 @@ def excluir(embarque_id: str):
 
 
 @bp.post("/<embarque_id>/status")
+@requer_permissao("embarques:gerenciar")
 def alterar_status(embarque_id: str):
     """Aplica uma transicao de status no embarque."""
     payload = parse_status_embarque(json_body())
@@ -79,6 +86,7 @@ def alterar_status(embarque_id: str):
 
 
 @bp.post("/<embarque_id>/pedidos")
+@requer_permissao("embarques:gerenciar")
 def vincular_pedido(embarque_id: str):
     """Vincula (ou atualiza) um pedido atendido pelo embarque."""
     payload = parse_embarque_pedido(json_body())
@@ -89,6 +97,7 @@ def vincular_pedido(embarque_id: str):
 
 
 @bp.delete("/<embarque_id>/pedidos/<pedido_id>")
+@requer_permissao("embarques:gerenciar")
 def remover_pedido(embarque_id: str, pedido_id: str):
     """Remove o vinculo entre o embarque e o pedido."""
     embarque, extras = EmbarqueService.remover_pedido(embarque_id, pedido_id)
@@ -96,6 +105,7 @@ def remover_pedido(embarque_id: str, pedido_id: str):
 
 
 @bp.get("/<embarque_id>/embalagens")
+@requer_permissao("embalagens:ler")
 def listar_embalagens(embarque_id: str):
     """Embalagens do embarque."""
     page, per_page = parse_pagination(request.args)
@@ -104,6 +114,7 @@ def listar_embalagens(embarque_id: str):
 
 
 @bp.get("/<embarque_id>/documentos")
+@requer_permissao("documentos:ler")
 def listar_documentos(embarque_id: str):
     """Documentos de exportacao do embarque."""
     page, per_page = parse_pagination(request.args)

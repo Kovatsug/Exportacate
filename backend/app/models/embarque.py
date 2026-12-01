@@ -4,7 +4,16 @@ import uuid
 from datetime import date
 from typing import TYPE_CHECKING, Annotated
 
-from sqlalchemy import CheckConstraint, Date, Enum, ForeignKey, Index, String, Text
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    Enum,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .associations import embarque_pedido
@@ -28,6 +37,7 @@ class Embarque(Base, TimestampMixin):
 
     Atributos:
         id: Identificador único (UUID).
+        organizacao_id: Organizacao dona do embarque.
         data_saida: Data de saída do embarque.
         data_prevista_chegada: Data prevista de chegada.
         transportadora: Nome da transportadora.
@@ -50,6 +60,17 @@ class Embarque(Base, TimestampMixin):
                 String(36),
                 primary_key=True,
                 default=lambda: str(uuid.uuid4()),
+            ),
+        ]
+    ]
+
+    organizacao_id: Mapped[
+        Annotated[
+            str,
+            mapped_column(
+                String(36),
+                nullable=False,
+                index=True,
             ),
         ]
     ]
@@ -122,7 +143,6 @@ class Embarque(Base, TimestampMixin):
             str,
             mapped_column(
                 String(36),
-                ForeignKey("funcionario.id", ondelete="RESTRICT"),
                 nullable=False,
                 index=True,
             ),
@@ -133,12 +153,14 @@ class Embarque(Base, TimestampMixin):
     responsavel: Mapped["Funcionario"] = relationship(
         "Funcionario",
         back_populates="embarques_responsavel",
+        foreign_keys="[Embarque.responsavel_id, Embarque.organizacao_id]",
     )
 
     embalagens: Mapped[list["Embalagem"]] = relationship(
         "Embalagem",
         back_populates="embarque",
         lazy="dynamic",
+        foreign_keys="[Embalagem.embarque_id, Embalagem.organizacao_id]",
     )
 
     # N:N com Pedido via tabela associativa
@@ -153,6 +175,7 @@ class Embarque(Base, TimestampMixin):
         "DocumentoExportacao",
         back_populates="embarque",
         lazy="dynamic",
+        foreign_keys="[DocumentoExportacao.embarque_id, DocumentoExportacao.organizacao_id]",
     )
 
     __table_args__ = (
@@ -160,8 +183,16 @@ class Embarque(Base, TimestampMixin):
             "status IN ('PREPARACAO', 'EM_TRANSITO', 'ENTREGUE', 'CANCELADO')",
             name="ck_embarque_status_enum",
         ),
+        ForeignKeyConstraint(
+            ["responsavel_id", "organizacao_id"],
+            ["funcionario.id", "funcionario.organizacao_id"],
+            name="fk_embarque_responsavel_organizacao",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("id", "organizacao_id", name="uq_embarque_id_organizacao"),
         Index("ix_embarque_status_data", "status", "data_saida"),
         Index("ix_embarque_responsavel_data", "responsavel_id", "data_saida"),
+        Index("ix_embarque_organizacao_status_data", "organizacao_id", "status", "data_saida"),
     )
 
     def __repr__(self) -> str:

@@ -29,18 +29,24 @@ from app.models import (
     Funcionario,
     InspecaoQualidade,
     LoteColheita,
+    Organizacao,
     Pagamento,
     Pedido,
     Pomar,
     ResultadoInspecao,
     StatusPagamento,
     TipoEmbalagem,
+    Usuario,
+    UsuarioFazenda,
+    UsuarioOrganizacao,
     embarque_pedido,
     lote_embalagem,
 )
 from app.seed import (
+    ENTIDADES,
     FAZENDAS,
     LOTES,
+    ORGANIZACAO,
     POMARES,
     SeedAmbiguityError,
     SeedConflictError,
@@ -130,6 +136,14 @@ def _orfaos(session: Session, modelo: type, coluna_fk: str, pai: type) -> int:
     ).scalar_one()
 
 
+def _organizacao_demo(session: Session) -> Organizacao:
+    """Cria a organizacao do cenario (usada pelos testes que pre-criam dados)."""
+    organizacao = Organizacao(**ORGANIZACAO)
+    session.add(organizacao)
+    session.flush()
+    return organizacao
+
+
 def test_seed_cria_cenario_completo(db):
     """O seed popula todas as entidades com o volume esperado."""
     session = db.session()
@@ -153,6 +167,59 @@ def test_seed_cria_cenario_completo(db):
     }
 
 
+def test_seed_cria_organizacao_papeis_usuarios_e_vinculos(db):
+    """O seed cria a organizacao, o catalogo de papeis, os usuarios e os vinculos."""
+    session = db.session()
+    seed_data(session)
+
+    organizacao = session.execute(select(Organizacao)).scalar_one()
+    assert organizacao.slug == ORGANIZACAO["slug"]
+    assert organizacao.ativo is True
+
+    vinculos = (
+        session.execute(
+            select(UsuarioOrganizacao).where(UsuarioOrganizacao.organizacao_id == organizacao.id)
+        )
+        .scalars()
+        .all()
+    )
+    assert len(vinculos) == 5
+    assert {vinculo.papel.codigo for vinculo in vinculos} == {
+        "ADMIN_ORGANIZACAO",
+        "FUNCIONARIO",
+    }
+
+    vinculos_fazenda = (
+        session.execute(
+            select(UsuarioFazenda).where(UsuarioFazenda.organizacao_id == organizacao.id)
+        )
+        .scalars()
+        .all()
+    )
+    assert len(vinculos_fazenda) == 7
+    assert {vinculo.papel.codigo for vinculo in vinculos_fazenda} == {
+        "INSPETOR",
+        "GERENTE_FAZENDA",
+        "OPERADOR",
+    }
+
+    # Todo dado de negocio pertence a organizacao do cenario.
+    for modelo in (Fazenda, Pomar, Funcionario, ClienteImportador, Pedido):
+        assert (
+            session.execute(
+                select(func.count())
+                .select_from(modelo)
+                .where(modelo.organizacao_id != organizacao.id)
+            ).scalar_one()
+            == 0
+        )
+
+    # Nenhum usuario nasce com senha padrao: todos exigem troca de senha.
+    usuarios = session.execute(select(Usuario)).scalars().all()
+    assert len(usuarios) == 5
+    assert all(usuario.deve_trocar_senha for usuario in usuarios)
+
+
 def test_seed_e_idempotente(db):
     """Executar o seed varias vezes nao duplica nem altera registros."""
     session = db.session()
@@ -164,19 +231,37 @@ def test_seed_e_idempotente(db):
 
     relatorio = seed_data(session)
 
-    assert primeiro_relatorio.total_created == 51
+    assert primeiro_relatorio.total_created > 0
     assert primeiro_relatorio.total_existing == 0
     assert relatorio.total_created == 0
-    assert relatorio.total_existing == sum(contagens_antes.values())
+    assert relatorio.total_existing == primeiro_relatorio.total_created
+    assert relatorio.total_existing == sum(relatorio.existing.get(nome, 0) for nome in ENTIDADES)
+    assert relatorio.total_registros == primeiro_relatorio.total_created
     assert _contagens(session) == contagens_antes
     assert _identificadores(session) == ids_antes
+
+
+def test_seed_gera_senha_aleatoria_para_usuarios_novos(db):
+    """A senha gerada e aleatoria e nunca reaproveitada em outra execucao."""
+    session = db.session()
+    primeiro = seed_data(session)
+    senhas = dict(primeiro.credenciais)
+    assert len(senhas) == 5
+    assert all(len(senha) >= 16 for senha in senhas.values())
+    assert len(set(senhas.values())) == len(senhas)
+
+    session.rollback()
+    segundo = seed_data(session)
+    assert segundo.credenciais == []
 
 
 def test_seed_rejeita_registro_preexistente_divergente(db):
     """Registros preexistentes divergentes nao sao reutilizados nem alterados."""
     session = db.session()
+    organizacao = _organizacao_demo(session)
     dados = FAZENDAS[0]
     fazenda = Fazenda(
+        organizacao_id=organizacao.id,
         nome=dados["nome"],
         localizacao="Local divergente",
         produtor_responsavel=dados["produtor_responsavel"],
@@ -365,13 +450,15 @@ def test_seed_faz_rollback_em_caso_de_erro(db, monkeypatch):
 def test_seed_completa_banco_parcialmente_populado(db):
     """Um subconjunto exato do cenario e completado sem duplicar registros."""
     session = db.session()
+    organizacao = _organizacao_demo(session)
     dados_fazenda = FAZENDAS[0]
-    fazenda = Fazenda(**dados_fazenda)
+    fazenda = Fazenda(organizacao_id=organizacao.id, **dados_fazenda)
     session.add(fazenda)
     session.flush()
 
     dados_pomar = POMARES[0]
     pomar = Pomar(
+        organizacao_id=organizacao.id,
         fazenda_id=fazenda.id,
         variedade=dados_pomar["variedade"],
         area_hectares=dados_pomar["area_hectares"],
@@ -402,10 +489,12 @@ def test_seed_rejeita_chave_natural_ambigua(db):
     propria.
     """
     session = db.session()
-    fazenda = Fazenda(**FAZENDAS[0])
+    organizacao = _organizacao_demo(session)
+    fazenda = Fazenda(organizacao_id=organizacao.id, **FAZENDAS[0])
     session.add(fazenda)
     session.flush()
     pomar = Pomar(
+        organizacao_id=organizacao.id,
         fazenda_id=fazenda.id,
         variedade=POMARES[0]["variedade"],
         area_hectares=POMARES[0]["area_hectares"],
@@ -416,6 +505,7 @@ def test_seed_rejeita_chave_natural_ambigua(db):
     for _ in range(2):
         session.add(
             LoteColheita(
+                organizacao_id=organizacao.id,
                 pomar_id=pomar.id,
                 data_colheita=dados_lote["data_colheita"],
                 quantidade_kg=dados_lote["quantidade_kg"],
@@ -441,11 +531,13 @@ def test_seed_rejeita_chave_natural_ambigua(db):
 def test_banco_recusa_pomar_duplicado_na_fazenda(db):
     """A unicidade (fazenda, variedade) e garantida pelo banco."""
     session = db.session()
-    fazenda = Fazenda(**FAZENDAS[0])
+    organizacao = _organizacao_demo(session)
+    fazenda = Fazenda(organizacao_id=organizacao.id, **FAZENDAS[0])
     session.add(fazenda)
     session.flush()
     session.add(
         Pomar(
+            organizacao_id=organizacao.id,
             fazenda_id=fazenda.id,
             variedade=POMARES[0]["variedade"],
             area_hectares=POMARES[0]["area_hectares"],
@@ -455,6 +547,7 @@ def test_banco_recusa_pomar_duplicado_na_fazenda(db):
 
     session.add(
         Pomar(
+            organizacao_id=organizacao.id,
             fazenda_id=fazenda.id,
             variedade=POMARES[0]["variedade"],
             area_hectares=POMARES[1]["area_hectares"],
@@ -573,7 +666,10 @@ def test_seed_rejeita_valor_de_pagamento_divergente(db):
 def test_seed_nao_confirma_alteracoes_pendentes_da_sessao(db):
     """Uma sessao suja e rejeitada sem confirmar o trabalho de outra origem."""
     session = db.session()
-    cliente = ClienteImportador(nome="Cliente Pendente", pais="Brasil")
+    organizacao = _organizacao_demo(session)
+    cliente = ClienteImportador(
+        organizacao_id=organizacao.id, nome="Cliente Pendente", pais="Brasil"
+    )
     session.add(cliente)
 
     with pytest.raises(SeedSessionError, match="pendentes"):

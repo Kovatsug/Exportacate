@@ -16,6 +16,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import InstrumentedAttribute
 
 from app import db
+from app.auth.escopo import buscar_escopado, filtro_organizacao
 from app.exceptions import BusinessRuleError, ConflictError, NotFoundError, ValidationError
 from app.models import (
     DocumentoExportacao,
@@ -56,7 +57,7 @@ def status_qualidade_por_lote(lote_ids: Sequence[str] | None = None) -> dict[str
     `created_at` e `id`), conforme a regra do dominio. Lotes sem inspecao
     nao aparecem no resultado (ficam como `NAO_INSPECIONADO`).
     """
-    consulta = select(
+    colunas = select(
         InspecaoQualidade.lote_id,
         InspecaoQualidade.resultado,
         func.row_number()
@@ -69,7 +70,11 @@ def status_qualidade_por_lote(lote_ids: Sequence[str] | None = None) -> dict[str
             ),
         )
         .label("posicao"),
-    ).subquery()
+    )
+    # O filtro de organizacao vai **dentro** da subquery: aplicado fora,
+    # ele criaria um produto cartesiano (a tabela externa seria a de
+    # inspecoes inteira, junto com a subquery).
+    consulta = colunas.where(filtro_organizacao(InspecaoQualidade.organizacao_id)).subquery()
     filtro = select(consulta.c.lote_id, consulta.c.resultado).where(consulta.c.posicao == 1)
     if lote_ids is not None:
         if not lote_ids:
@@ -88,6 +93,9 @@ class LoteService(BaseService):
     """Regras de negocio do Lote de Colheita."""
 
     model = LoteColheita
+
+    #: Os lotes seguem o alcance de fazenda do usuario.
+    escopo_fazenda = True
 
     # ------------------------------------------------------------------
     # Consultas
@@ -147,7 +155,7 @@ class LoteService(BaseService):
             data_fim=data_fim,
             q=q,
         )
-        consulta = select(LoteColheita).join(Pomar, LoteColheita.pomar_id == Pomar.id)
+        consulta = cls.base_query().join(Pomar, LoteColheita.pomar_id == Pomar.id)
         if clausulas:
             consulta = consulta.where(*clausulas)
 
@@ -165,6 +173,7 @@ class LoteService(BaseService):
                     select(LoteColheita.id)
                     .join(Pomar, LoteColheita.pomar_id == Pomar.id)
                     .where(*clausulas)
+                    .where(LoteColheita.organizacao_id == cls.organizacao_id())
                 )
                 .scalars()
                 .all()
@@ -196,14 +205,24 @@ class LoteService(BaseService):
         pomar_ids = {lote.pomar_id for lote in lotes}
         pomares = {
             pomar.id: pomar
-            for pomar in db.session.execute(select(Pomar).where(Pomar.id.in_(pomar_ids)))
+            for pomar in db.session.execute(
+                select(Pomar).where(
+                    Pomar.id.in_(pomar_ids),
+                    filtro_organizacao(Pomar.organizacao_id),
+                )
+            )
             .scalars()
             .all()
         }
         fazenda_ids = {pomar.fazenda_id for pomar in pomares.values()}
         fazendas = {
             fazenda.id: fazenda
-            for fazenda in db.session.execute(select(Fazenda).where(Fazenda.id.in_(fazenda_ids)))
+            for fazenda in db.session.execute(
+                select(Fazenda).where(
+                    Fazenda.id.in_(fazenda_ids),
+                    filtro_organizacao(Fazenda.organizacao_id),
+                )
+            )
             .scalars()
             .all()
         }
@@ -214,14 +233,20 @@ class LoteService(BaseService):
                     lote_embalagem.c.lote_id,
                     func.sum(lote_embalagem.c.quantidade_kg),
                 )
-                .where(lote_embalagem.c.lote_id.in_(lote_ids))
+                .where(
+                    lote_embalagem.c.lote_id.in_(lote_ids),
+                    filtro_organizacao(lote_embalagem.c.organizacao_id),
+                )
                 .group_by(lote_embalagem.c.lote_id)
             ).all()
         )
         inspecoes = dict(
             db.session.execute(
                 select(InspecaoQualidade.lote_id, func.count())
-                .where(InspecaoQualidade.lote_id.in_(lote_ids))
+                .where(
+                    InspecaoQualidade.lote_id.in_(lote_ids),
+                    filtro_organizacao(InspecaoQualidade.organizacao_id),
+                )
                 .group_by(InspecaoQualidade.lote_id)
             ).all()
         )
@@ -249,7 +274,8 @@ class LoteService(BaseService):
     # ------------------------------------------------------------------
     @classmethod
     def _pomar(cls, pomar_id: str) -> Pomar:
-        pomar = db.session.get(Pomar, pomar_id)
+        """Pomar do lote (respeitando o escopo do usuario)."""
+        pomar = buscar_escopado(Pomar, pomar_id)
         if pomar is None:
             raise NotFoundError("Pomar nao encontrado.")
         return pomar
@@ -291,6 +317,7 @@ class LoteService(BaseService):
         variedade = cls._variedade(dados, pomar)
 
         lote = LoteColheita(
+            organizacao_id=cls.organizacao_id(),
             pomar_id=pomar.id,
             data_colheita=data_colheita,
             quantidade_kg=quantidade,
@@ -306,7 +333,7 @@ class LoteService(BaseService):
         lote = cls.obter(entity_id)
         reject_unknown(dados, CAMPOS)
 
-        pomar = db.session.get(Pomar, lote.pomar_id)
+        pomar = cls._pomar(lote.pomar_id)
         if pomar is None:  # pragma: no cover - integridade referencial garantida pelo banco
             raise NotFoundError("Pomar nao encontrado.")
 
@@ -314,7 +341,8 @@ class LoteService(BaseService):
             str(
                 db.session.execute(
                     select(func.coalesce(func.sum(lote_embalagem.c.quantidade_kg), 0)).where(
-                        lote_embalagem.c.lote_id == lote.id
+                        lote_embalagem.c.lote_id == lote.id,
+                        filtro_organizacao(lote_embalagem.c.organizacao_id),
                     )
                 ).scalar_one()
                 or 0
@@ -350,8 +378,7 @@ class LoteService(BaseService):
                     "Nao e possivel aumentar a quantidade de um lote que ja foi embalado.",
                     details={
                         "quantidade_kg": (
-                            f"Valor maximo permitido: {lote.quantidade_kg} "
-                            "(quantidade ja colhida)."
+                            f"Valor maximo permitido: {lote.quantidade_kg} (quantidade ja colhida)."
                         )
                     },
                 )
@@ -384,12 +411,18 @@ class LoteService(BaseService):
         inspecoes = db.session.execute(
             select(func.count())
             .select_from(InspecaoQualidade)
-            .where(InspecaoQualidade.lote_id == lote.id)
+            .where(
+                InspecaoQualidade.lote_id == lote.id,
+                filtro_organizacao(InspecaoQualidade.organizacao_id),
+            )
         ).scalar_one()
         embalagens = db.session.execute(
             select(func.count())
             .select_from(lote_embalagem)
-            .where(lote_embalagem.c.lote_id == lote.id)
+            .where(
+                lote_embalagem.c.lote_id == lote.id,
+                filtro_organizacao(lote_embalagem.c.organizacao_id),
+            )
         ).scalar_one()
         if inspecoes:
             raise ConflictError("Lote possui inspecoes vinculadas e nao pode ser excluido.")
@@ -410,7 +443,10 @@ class LoteService(BaseService):
         consulta = (
             select(Embalagem)
             .join(lote_embalagem, lote_embalagem.c.embalagem_id == Embalagem.id)
-            .where(lote_embalagem.c.lote_id == lote.id)
+            .where(
+                lote_embalagem.c.lote_id == lote.id,
+                filtro_organizacao(lote_embalagem.c.organizacao_id),
+            )
         )
         consulta = apply_sort(
             consulta, Embalagem, {"created_at": Embalagem.created_at}, default="created_at"
@@ -423,6 +459,7 @@ class LoteService(BaseService):
                 select(lote_embalagem.c.embalagem_id, lote_embalagem.c.quantidade_kg).where(
                     lote_embalagem.c.lote_id == lote.id,
                     lote_embalagem.c.embalagem_id.in_([e.id for e in embalagens]),
+                    filtro_organizacao(lote_embalagem.c.organizacao_id),
                 )
             ).all()
         )
@@ -435,13 +472,16 @@ class LoteService(BaseService):
     def historico(cls, entity_id: str) -> dict[str, Any]:
         """Linha do tempo do lote: pomar, fazenda, inspecoes, embalagens e embarques."""
         lote = cls.obter(entity_id)
-        pomar = db.session.get(Pomar, lote.pomar_id)
-        fazenda = db.session.get(Fazenda, pomar.fazenda_id) if pomar is not None else None
+        pomar = buscar_escopado(Pomar, lote.pomar_id)
+        fazenda = buscar_escopado(Fazenda, pomar.fazenda_id) if pomar is not None else None
 
         inspecoes = (
             db.session.execute(
                 select(InspecaoQualidade)
-                .where(InspecaoQualidade.lote_id == lote.id)
+                .where(
+                    InspecaoQualidade.lote_id == lote.id,
+                    filtro_organizacao(InspecaoQualidade.organizacao_id),
+                )
                 .order_by(
                     InspecaoQualidade.data_inspecao.desc(),
                     InspecaoQualidade.created_at.desc(),
@@ -456,7 +496,10 @@ class LoteService(BaseService):
             {
                 funcionario.id: funcionario.nome
                 for funcionario in db.session.execute(
-                    select(Funcionario).where(Funcionario.id.in_(inspetor_ids))
+                    select(Funcionario).where(
+                        Funcionario.id.in_(inspetor_ids),
+                        filtro_organizacao(Funcionario.organizacao_id),
+                    )
                 )
                 .scalars()
                 .all()
@@ -469,7 +512,11 @@ class LoteService(BaseService):
             db.session.execute(
                 select(Embalagem)
                 .join(lote_embalagem, lote_embalagem.c.embalagem_id == Embalagem.id)
-                .where(lote_embalagem.c.lote_id == lote.id)
+                .where(
+                    lote_embalagem.c.lote_id == lote.id,
+                    filtro_organizacao(lote_embalagem.c.organizacao_id),
+                    filtro_organizacao(Embalagem.organizacao_id),
+                )
                 .order_by(Embalagem.created_at)
             )
             .scalars()
@@ -478,7 +525,8 @@ class LoteService(BaseService):
         quantidades: dict[str, Any] = dict(
             db.session.execute(
                 select(lote_embalagem.c.embalagem_id, lote_embalagem.c.quantidade_kg).where(
-                    lote_embalagem.c.lote_id == lote.id
+                    lote_embalagem.c.lote_id == lote.id,
+                    filtro_organizacao(lote_embalagem.c.organizacao_id),
                 )
             ).all()
         )
@@ -486,7 +534,10 @@ class LoteService(BaseService):
         embarques = (
             db.session.execute(
                 select(Embarque)
-                .where(Embarque.id.in_(embarques_ids))
+                .where(
+                    Embarque.id.in_(embarques_ids),
+                    filtro_organizacao(Embarque.organizacao_id),
+                )
                 .order_by(Embarque.data_saida, Embarque.created_at)
             )
             .scalars()
@@ -497,7 +548,10 @@ class LoteService(BaseService):
         documentos = (
             db.session.execute(
                 select(DocumentoExportacao)
-                .where(DocumentoExportacao.embarque_id.in_(embarques_ids))
+                .where(
+                    DocumentoExportacao.embarque_id.in_(embarques_ids),
+                    filtro_organizacao(DocumentoExportacao.organizacao_id),
+                )
                 .order_by(DocumentoExportacao.data_emissao, DocumentoExportacao.created_at)
             )
             .scalars()

@@ -11,6 +11,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import InstrumentedAttribute
 
 from app import db
+from app.auth.escopo import (
+    buscar_escopado,
+    buscar_escopado_para_atualizar,
+    filtro_organizacao,
+)
 from app.exceptions import BusinessRuleError, NotFoundError
 from app.models import Funcionario, InspecaoQualidade, LoteColheita
 from app.models.enums import CargoFuncionario, ResultadoInspecao
@@ -45,6 +50,9 @@ class InspecaoService(BaseService):
 
     model = InspecaoQualidade
 
+    #: As inspecoes seguem o alcance de fazenda do usuario.
+    escopo_fazenda = True
+
     # ------------------------------------------------------------------
     # Consultas
     # ------------------------------------------------------------------
@@ -63,7 +71,7 @@ class InspecaoService(BaseService):
         order: str | None = None,
     ) -> tuple[list[InspecaoQualidade], dict[str, int]]:
         """Lista inspecoes com filtros, ordenacao e paginacao."""
-        consulta = select(InspecaoQualidade)
+        consulta = cls.base_query()
         if lote_id:
             consulta = consulta.where(InspecaoQualidade.lote_id == lote_id.strip())
         if inspetor_id:
@@ -105,7 +113,10 @@ class InspecaoService(BaseService):
         nomes = {
             funcionario.id: funcionario.nome
             for funcionario in db.session.execute(
-                select(Funcionario).where(Funcionario.id.in_(inspetor_ids))
+                select(Funcionario).where(
+                    Funcionario.id.in_(inspetor_ids),
+                    filtro_organizacao(Funcionario.organizacao_id),
+                )
             )
             .scalars()
             .all()
@@ -120,14 +131,30 @@ class InspecaoService(BaseService):
     # ------------------------------------------------------------------
     @classmethod
     def _lote(cls, lote_id: str) -> LoteColheita:
-        lote = db.session.get(LoteColheita, lote_id)
+        """Lote inspecionado (respeitando o escopo do usuario)."""
+        lote = buscar_escopado(LoteColheita, lote_id)
+        if lote is None:
+            raise NotFoundError("Lote nao encontrado.")
+        return lote
+
+    @classmethod
+    def _lote_bloqueado(cls, lote_id: str) -> LoteColheita:
+        """Lote inspecionado com a linha **bloqueada** (`FOR UPDATE`).
+
+        O lock serializa esta operacao com o empacotamento do mesmo lote
+        (`EmbalagemService._vincular_lote`, que bloqueia o mesmo lote):
+        sem ele, uma inspecao e um empacotamento simultaneos poderiam
+        passar ambos na verificacao "o lote ja foi embalado?".
+        """
+        lote = buscar_escopado_para_atualizar(LoteColheita, lote_id)
         if lote is None:
             raise NotFoundError("Lote nao encontrado.")
         return lote
 
     @classmethod
     def _inspetor(cls, inspetor_id: str) -> Funcionario:
-        inspetor = db.session.get(Funcionario, inspetor_id)
+        """Funcionario inspetor (respeitando o escopo da organizacao)."""
+        inspetor = buscar_escopado(Funcionario, inspetor_id)
         if inspetor is None:
             raise NotFoundError("Funcionario inspetor nao encontrado.")
         if inspetor.cargo is not CargoFuncionario.INSPECTOR:
@@ -146,7 +173,7 @@ class InspecaoService(BaseService):
         """Registra uma inspecao de qualidade."""
         reject_unknown(dados, CAMPOS)
         lote_id = cast(str, get_str(dados, "lote_id", max_length=36))
-        lote = cls._lote(lote_id)
+        lote = cls._lote_bloqueado(lote_id)
         inspetor_id = cast(str, get_str(dados, "inspetor_id", max_length=36))
         inspetor = cls._inspetor(inspetor_id)
         classificacao = cast(str, get_str(dados, "classificacao", min_length=1, max_length=100))
@@ -174,6 +201,7 @@ class InspecaoService(BaseService):
             )
 
         inspecao = InspecaoQualidade(
+            organizacao_id=cls.organizacao_id(),
             lote_id=lote.id,
             inspetor_id=inspetor.id,
             classificacao=classificacao,

@@ -23,12 +23,18 @@ SQLAlchemy (ou dicionarios de apoio) prontos para serializacao.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import selectinload
 
 from app import db
+from app.auth.escopo import (
+    buscar_escopado,
+    buscar_escopado_para_atualizar,
+    filtro_organizacao,
+)
 from app.exceptions import (
     BusinessRuleError,
     ConflictError,
@@ -67,6 +73,9 @@ class EmbarqueService(BaseService):
     """Regras de negocio de embarques e do vinculo embarque <-> pedido."""
 
     model = Embarque
+
+    #: Embarques sao dados de escopo organizacao.
+    escopo_fazenda = False
 
     #: Transicoes de status permitidas.
     TRANSICOES_PERMITIDAS = frozenset(
@@ -145,7 +154,10 @@ class EmbarqueService(BaseService):
                 embarque_pedido.c.pedido_id,
                 embarque_pedido.c.quantidade_atendida_kg,
             )
-            .where(embarque_pedido.c.embarque_id == embarque_id)
+            .where(
+                embarque_pedido.c.embarque_id == embarque_id,
+                filtro_organizacao(embarque_pedido.c.organizacao_id),
+            )
             .order_by(embarque_pedido.c.pedido_id)
         ).all()
         return [
@@ -161,7 +173,10 @@ class EmbarqueService(BaseService):
         cls.get_or_404(embarque_id, message="Embarque nao encontrado.")
         stmt = (
             select(Embalagem)
-            .where(Embalagem.embarque_id == embarque_id)
+            .where(
+                Embalagem.embarque_id == embarque_id,
+                filtro_organizacao(Embalagem.organizacao_id),
+            )
             .order_by(Embalagem.created_at.asc())
         )
         return paginate(stmt, page, per_page)
@@ -174,7 +189,10 @@ class EmbarqueService(BaseService):
         cls.get_or_404(embarque_id, message="Embarque nao encontrado.")
         stmt = (
             select(DocumentoExportacao)
-            .where(DocumentoExportacao.embarque_id == embarque_id)
+            .where(
+                DocumentoExportacao.embarque_id == embarque_id,
+                filtro_organizacao(DocumentoExportacao.organizacao_id),
+            )
             .order_by(DocumentoExportacao.data_emissao.desc())
         )
         return paginate(stmt, page, per_page)
@@ -191,6 +209,7 @@ class EmbarqueService(BaseService):
         cls._validar_datas(data_saida, data_prevista_chegada)
 
         embarque = Embarque(
+            organizacao_id=cls.organizacao_id(),
             data_saida=data_saida,
             data_prevista_chegada=data_prevista_chegada,
             transportadora=payload["transportadora"],
@@ -277,7 +296,14 @@ class EmbarqueService(BaseService):
     def alterar_status(
         cls, embarque_id: str, status: StatusEmbarque
     ) -> tuple[Embarque, dict[str, Any]]:
-        """Aplica uma transicao de status validada."""
+        """Aplica uma transicao de status validada.
+
+        A gravacao e **condicional** (`UPDATE ... WHERE status = :atual`):
+        com duas transicoes simultaneas a partir do mesmo estado (por
+        exemplo `PREPARACAO -> EM_TRANSITO` e `PREPARACAO -> CANCELADO`),
+        apenas umaeca — a outra recebe 409, em vez de sobrescrever o
+        resultado da primeira.
+        """
         embarque = cls.get_or_404(embarque_id, message="Embarque nao encontrado.")
         atual = embarque.status
         if (atual, status) not in cls.TRANSICOES_PERMITIDAS:
@@ -291,7 +317,20 @@ class EmbarqueService(BaseService):
                     )
                 },
             )
-        embarque.status = status
+        resultado = cast(
+            "CursorResult[Any]",
+            db.session.execute(
+                update(Embarque)
+                .where(Embarque.id == embarque.id, Embarque.status == atual)
+                .values(status=status)
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        if resultado.rowcount == 0:
+            raise ConflictError(
+                "O status do embarque foi alterado por outra operacao.",
+                details={"status": f"Status atual: {atual.value}."},
+            )
         db.session.commit()
         return embarque, cls.extras(embarque)
 
@@ -313,7 +352,7 @@ class EmbarqueService(BaseService):
         """Remove o vinculo entre o embarque e o pedido."""
         embarque = cls.get_or_404(embarque_id, message="Embarque nao encontrado.")
         cls._validar_em_preparacao(embarque)
-        pedido = db.session.get(Pedido, pedido_id)
+        pedido = buscar_escopado(Pedido, pedido_id)
         if pedido is None:
             raise NotFoundError(
                 "Pedido nao encontrado.", details={"pedido_id": "Pedido inexistente."}
@@ -345,12 +384,23 @@ class EmbarqueService(BaseService):
         *,
         validar_peso: bool,
     ) -> None:
-        """Valida e grava (ou atualiza) o vinculo embarque <-> pedido."""
-        pedido = db.session.get(Pedido, pedido_id)
+        """Valida e grava (ou atualiza) o vinculo embarque <-> pedido.
+
+        As linhas do **pedido** e do **embarque** sao bloqueadas
+        (`SELECT ... FOR UPDATE`) antes de calcular as somas: sem o lock, duas
+        requisicoes simultaneas liam a mesma quantidade ja atendida e as duas
+        passavam na validacao — o pedido podia ser atendido acima da
+        quantidade solicitada, ou o embarque acima do peso embalado.
+
+        A ordem de travamento e sempre a mesma (pedido -> embarque), o que
+        evita deadlock entre operacoes concorrentes.
+        """
+        pedido = buscar_escopado_para_atualizar(Pedido, pedido_id)
         if pedido is None:
             raise NotFoundError(
                 "Pedido nao encontrado.", details={"pedido_id": "Pedido inexistente."}
             )
+        cls._bloquear_embarque(embarque_id)
 
         quantidade = Decimal(str(quantidade))
         if quantidade <= 0:
@@ -392,6 +442,7 @@ class EmbarqueService(BaseService):
             select(embarque_pedido.c.quantidade_atendida_kg).where(
                 embarque_pedido.c.embarque_id == embarque_id,
                 embarque_pedido.c.pedido_id == pedido.id,
+                filtro_organizacao(embarque_pedido.c.organizacao_id),
             )
         ).first()
         if existente is None:
@@ -399,6 +450,7 @@ class EmbarqueService(BaseService):
                 embarque_pedido.insert().values(
                     embarque_id=embarque_id,
                     pedido_id=pedido.id,
+                    organizacao_id=cls.organizacao_id(),
                     quantidade_atendida_kg=quantidade,
                 )
             )
@@ -414,12 +466,23 @@ class EmbarqueService(BaseService):
         db.session.flush()
 
     @classmethod
+    def _bloquear_embarque(cls, embarque_id: str) -> Embarque | None:
+        """Bloqueia a linha do embarque (`SELECT ... FOR UPDATE`)."""
+        embarque = buscar_escopado_para_atualizar(Embarque, embarque_id)
+        if embarque is None:
+            raise NotFoundError(
+                "Embarque nao encontrado.", details={"embarque_id": "Embarque inexistente."}
+            )
+        return embarque
+
+    @classmethod
     def _quantidade_vinculada(cls, embarque_id: str, pedido_id: str) -> Decimal | None:
         """Quantidade atendida do pedido neste embarque (`None` se nao vinculado)."""
         linha = db.session.execute(
             select(embarque_pedido.c.quantidade_atendida_kg).where(
                 embarque_pedido.c.embarque_id == embarque_id,
                 embarque_pedido.c.pedido_id == pedido_id,
+                filtro_organizacao(embarque_pedido.c.organizacao_id),
             )
         ).first()
         if linha is None:
@@ -429,7 +492,7 @@ class EmbarqueService(BaseService):
     @classmethod
     def _validar_responsavel(cls, responsavel_id: str) -> Funcionario:
         """Valida existencia (404) e cargo do responsavel (422)."""
-        funcionario = db.session.get(Funcionario, responsavel_id)
+        funcionario = buscar_escopado(Funcionario, responsavel_id)
         if funcionario is None:
             raise NotFoundError(
                 "Funcionario nao encontrado.",
@@ -472,7 +535,9 @@ class EmbarqueService(BaseService):
     def _contar(cls, model: Any, coluna: Any, valor: str) -> int:
         """Conta registros de um modelo filtrados por uma coluna."""
         total = db.session.execute(
-            select(func.count()).select_from(model).where(coluna == valor)
+            select(func.count())
+            .select_from(model)
+            .where(coluna == valor, filtro_organizacao(model.organizacao_id))
         ).scalar_one()
         return int(total)
 
@@ -482,6 +547,9 @@ class EmbarqueService(BaseService):
         total = db.session.execute(
             select(func.count())
             .select_from(embarque_pedido)
-            .where(embarque_pedido.c.embarque_id == embarque_id)
+            .where(
+                embarque_pedido.c.embarque_id == embarque_id,
+                filtro_organizacao(embarque_pedido.c.organizacao_id),
+            )
         ).scalar_one()
         return int(total)

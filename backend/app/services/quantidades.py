@@ -14,6 +14,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 
 from app import db
+from app.auth.escopo import filtro_organizacao
 from app.models.associations import embarque_pedido, lote_embalagem
 from app.models.enums import StatusPagamento
 from app.models.inspecao_qualidade import InspecaoQualidade
@@ -90,7 +91,8 @@ def quantidade_embalada(lote_id: str) -> Decimal:
     """Quantidade (kg) do lote ja distribuida em embalagens."""
     total: Decimal = db.session.execute(
         select(func.coalesce(func.sum(lote_embalagem.c.quantidade_kg), 0)).where(
-            lote_embalagem.c.lote_id == lote_id
+            lote_embalagem.c.lote_id == lote_id,
+            filtro_organizacao(lote_embalagem.c.organizacao_id),
         )
     ).scalar_one()
     return Decimal(str(total or 0))
@@ -99,9 +101,10 @@ def quantidade_embalada(lote_id: str) -> Decimal:
 def quantidade_disponivel(lote_id: str, quantidade_total: Decimal | float | None = None) -> Decimal:
     """Quantidade (kg) do lote ainda disponivel para embalagem."""
     if quantidade_total is None:
+        from app.auth.escopo import buscar_escopado
         from app.models.lote_colheita import LoteColheita
 
-        lote = db.session.get(LoteColheita, lote_id)
+        lote = buscar_escopado(LoteColheita, lote_id)
         if lote is None:
             return Decimal("0")
         quantidade_total = Decimal(str(lote.quantidade_kg or 0))
@@ -113,7 +116,8 @@ def peso_total_embalagem(embalagem_id: str) -> Decimal:
     """Soma das quantidades (kg) dos lotes que compoem a embalagem."""
     total: Decimal = db.session.execute(
         select(func.coalesce(func.sum(lote_embalagem.c.quantidade_kg), 0)).where(
-            lote_embalagem.c.embalagem_id == embalagem_id
+            lote_embalagem.c.embalagem_id == embalagem_id,
+            filtro_organizacao(lote_embalagem.c.organizacao_id),
         )
     ).scalar_one()
     return Decimal(str(total or 0))
@@ -125,7 +129,8 @@ def peso_total_embarque(embarque_id: str) -> Decimal:
 
     total: Decimal = db.session.execute(
         select(func.coalesce(func.sum(Embalagem.peso_total_kg), 0)).where(
-            Embalagem.embarque_id == embarque_id
+            Embalagem.embarque_id == embarque_id,
+            filtro_organizacao(Embalagem.organizacao_id),
         )
     ).scalar_one()
     return Decimal(str(total or 0))
@@ -135,7 +140,8 @@ def quantidade_atendida_embarque(embarque_id: str) -> Decimal:
     """Soma das quantidades (kg) atendidas do embarque para os pedidos."""
     total: Decimal = db.session.execute(
         select(func.coalesce(func.sum(embarque_pedido.c.quantidade_atendida_kg), 0)).where(
-            embarque_pedido.c.embarque_id == embarque_id
+            embarque_pedido.c.embarque_id == embarque_id,
+            filtro_organizacao(embarque_pedido.c.organizacao_id),
         )
     ).scalar_one()
     return Decimal(str(total or 0))
@@ -145,7 +151,8 @@ def quantidade_atendida_pedido(pedido_id: str) -> Decimal:
     """Soma das quantidades (kg) do pedido já atendidas por embarques."""
     total: Decimal = db.session.execute(
         select(func.coalesce(func.sum(embarque_pedido.c.quantidade_atendida_kg), 0)).where(
-            embarque_pedido.c.pedido_id == pedido_id
+            embarque_pedido.c.pedido_id == pedido_id,
+            filtro_organizacao(embarque_pedido.c.organizacao_id),
         )
     ).scalar_one()
     return Decimal(str(total or 0))

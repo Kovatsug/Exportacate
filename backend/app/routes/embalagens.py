@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, request
 
+from app.auth.decorators import requer_permissao
 from app.models.enums import TipoEmbalagem
 from app.routes.helpers import criado, json_body, ok, sem_conteudo
 from app.schemas.logistica import (
@@ -19,6 +20,7 @@ bp = Blueprint("embalagens", __name__, url_prefix="/embalagens")
 
 
 @bp.get("")
+@requer_permissao("embalagens:ler")
 def listar():
     """Lista paginada de embalagens."""
     page, per_page = parse_pagination(request.args)
@@ -35,6 +37,7 @@ def listar():
 
 
 @bp.post("")
+@requer_permissao("embalagens:gerenciar")
 def criar():
     """Cria uma embalagem (e vincula lotes, se informados)."""
     payload = parse_embalagem(json_body())
@@ -43,6 +46,7 @@ def criar():
 
 
 @bp.get("/<embalagem_id>")
+@requer_permissao("embalagens:ler")
 def obter(embalagem_id: str):
     """Detalhe de uma embalagem."""
     embalagem, extras = EmbalagemService.obter(embalagem_id)
@@ -50,6 +54,7 @@ def obter(embalagem_id: str):
 
 
 @bp.put("/<embalagem_id>")
+@requer_permissao("embalagens:gerenciar")
 def atualizar(embalagem_id: str):
     """Atualiza uma embalagem."""
     payload = parse_embalagem(json_body(), parcial=True)
@@ -58,6 +63,7 @@ def atualizar(embalagem_id: str):
 
 
 @bp.delete("/<embalagem_id>")
+@requer_permissao("embalagens:gerenciar")
 def excluir(embalagem_id: str):
     """Exclui uma embalagem."""
     EmbalagemService.excluir(embalagem_id)
@@ -65,6 +71,7 @@ def excluir(embalagem_id: str):
 
 
 @bp.post("/<embalagem_id>/lotes")
+@requer_permissao("embalagens:gerenciar")
 def adicionar_lote(embalagem_id: str):
     """Adiciona (ou atualiza) um lote na embalagem e recalcula o peso."""
     payload = parse_lote_embalagem(json_body())
@@ -75,6 +82,7 @@ def adicionar_lote(embalagem_id: str):
 
 
 @bp.delete("/<embalagem_id>/lotes/<lote_id>")
+@requer_permissao("embalagens:gerenciar")
 def remover_lote(embalagem_id: str, lote_id: str):
     """Remove o vinculo entre a embalagem e o lote."""
     embalagem, extras = EmbalagemService.remover_lote(embalagem_id, lote_id)
@@ -82,6 +90,7 @@ def remover_lote(embalagem_id: str, lote_id: str):
 
 
 @bp.get("/<embalagem_id>/rastreabilidade")
+@requer_permissao("embalagens:ler")
 def rastreabilidade(embalagem_id: str):
     """Rastreabilidade da embalagem (lotes, origem e embarque)."""
     dados = EmbalagemService.rastreabilidade(embalagem_id)

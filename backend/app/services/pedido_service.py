@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select
 
 from app import db
+from app.auth.escopo import buscar_escopado, filtro_organizacao
 from app.exceptions import BusinessRuleError, ConflictError, NotFoundError
 from app.models import ClienteImportador, Embarque, Pagamento, Pedido
 from app.models.associations import embarque_pedido
@@ -50,11 +51,15 @@ class PedidoService(BaseService):
 
     model = Pedido
 
+    #: Pedidos sao dados de escopo organizacao.
+    escopo_fazenda = False
+
     @classmethod
     def _clientes(cls, pedido_ids: list[str] | None = None) -> dict[str, str]:
         consulta = select(ClienteImportador.id, ClienteImportador.nome).join(
             Pedido, Pedido.cliente_id == ClienteImportador.id
         )
+        consulta = consulta.where(filtro_organizacao(Pedido.organizacao_id))
         if pedido_ids is not None:
             if not pedido_ids:
                 return {}
@@ -63,7 +68,9 @@ class PedidoService(BaseService):
 
     @classmethod
     def _pagamentos(cls, pedido_ids: list[str] | None = None) -> dict[str, Pagamento]:
-        consulta = select(Pagamento)
+        consulta = select(Pagamento).where(
+            filtro_organizacao(Pagamento.organizacao_id),
+        )
         if pedido_ids is not None:
             if not pedido_ids:
                 return {}
@@ -74,8 +81,12 @@ class PedidoService(BaseService):
 
     @classmethod
     def _embarques_por_pedido(cls, pedido_ids: list[str] | None = None) -> dict[str, int]:
-        consulta = select(embarque_pedido.c.pedido_id, func.count()).group_by(
-            embarque_pedido.c.pedido_id
+        consulta = (
+            select(embarque_pedido.c.pedido_id, func.count())
+            .where(
+                filtro_organizacao(embarque_pedido.c.organizacao_id),
+            )
+            .group_by(embarque_pedido.c.pedido_id)
         )
         if pedido_ids is not None:
             if not pedido_ids:
@@ -86,10 +97,16 @@ class PedidoService(BaseService):
     @classmethod
     def _atendidos_por_pedido(cls, pedido_ids: list[str] | None = None) -> dict[str, Decimal]:
         """Quantidade ja atendida por pedido (uma unica consulta agregada)."""
-        consulta = select(
-            embarque_pedido.c.pedido_id,
-            func.coalesce(func.sum(embarque_pedido.c.quantidade_atendida_kg), 0),
-        ).group_by(embarque_pedido.c.pedido_id)
+        consulta = (
+            select(
+                embarque_pedido.c.pedido_id,
+                func.coalesce(func.sum(embarque_pedido.c.quantidade_atendida_kg), 0),
+            )
+            .where(
+                filtro_organizacao(embarque_pedido.c.organizacao_id),
+            )
+            .group_by(embarque_pedido.c.pedido_id)
+        )
         if pedido_ids is not None:
             if not pedido_ids:
                 return {}
@@ -150,7 +167,7 @@ class PedidoService(BaseService):
         sort: str | None = None,
         order: str | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-        consulta = select(Pedido)
+        consulta = cls.base_query()
 
         if cliente_id:
             consulta = consulta.where(Pedido.cliente_id == cliente_id.strip())
@@ -216,7 +233,7 @@ class PedidoService(BaseService):
     def criar(cls, dados: dict[str, Any]) -> dict[str, Any]:
         reject_unknown(dados, CAMPOS)
         cliente_id = get_str(dados, "cliente_id", max_length=36)
-        cliente = db.session.get(ClienteImportador, cliente_id)
+        cliente = buscar_escopado(ClienteImportador, cliente_id)
         if cliente is None:
             raise NotFoundError("Cliente nao encontrado.", details={"cliente_id": "Inexistente."})
 
@@ -232,6 +249,7 @@ class PedidoService(BaseService):
             )
 
         pedido = Pedido(
+            organizacao_id=cls.organizacao_id(),
             cliente_id=cliente.id,
             quantidade_solicitada_kg=quantidade,
             preco_acordado_por_kg=preco,
@@ -248,7 +266,7 @@ class PedidoService(BaseService):
 
         if "cliente_id" in dados:
             cliente_id = get_str(dados, "cliente_id", max_length=36)
-            cliente = db.session.get(ClienteImportador, cliente_id)
+            cliente = buscar_escopado(ClienteImportador, cliente_id)
             if cliente is None:
                 raise NotFoundError(
                     "Cliente nao encontrado.", details={"cliente_id": "Inexistente."}
@@ -296,7 +314,10 @@ class PedidoService(BaseService):
     def _validar_pagamento_ate_o_total(cls, pedido: Pedido) -> None:
         """Garante que o pagamento vinculado caiba no valor total do pedido."""
         pagamento = db.session.execute(
-            select(Pagamento).where(Pagamento.pedido_id == pedido.id)
+            select(Pagamento).where(
+                Pagamento.pedido_id == pedido.id,
+                filtro_organizacao(Pagamento.organizacao_id),
+            )
         ).scalar_one_or_none()
         if pagamento is None:
             return
@@ -316,7 +337,12 @@ class PedidoService(BaseService):
     def excluir(cls, pedido_id: str) -> None:
         pedido = cls.get_or_404(pedido_id, message="Pedido nao encontrado.")
         pagamento = db.session.execute(
-            select(func.count()).select_from(Pagamento).where(Pagamento.pedido_id == pedido.id)
+            select(func.count())
+            .select_from(Pagamento)
+            .where(
+                Pagamento.pedido_id == pedido.id,
+                filtro_organizacao(Pagamento.organizacao_id),
+            )
         ).scalar_one()
         if pagamento:
             raise ConflictError(
@@ -326,7 +352,10 @@ class PedidoService(BaseService):
         embarques = db.session.execute(
             select(func.count())
             .select_from(embarque_pedido)
-            .where(embarque_pedido.c.pedido_id == pedido.id)
+            .where(
+                embarque_pedido.c.pedido_id == pedido.id,
+                filtro_organizacao(embarque_pedido.c.organizacao_id),
+            )
         ).scalar_one()
         if embarques:
             raise ConflictError(
@@ -340,7 +369,10 @@ class PedidoService(BaseService):
     def obter_pagamento(cls, pedido_id: str) -> dict[str, Any]:
         pedido = cls.get_or_404(pedido_id, message="Pedido nao encontrado.")
         pagamento = db.session.execute(
-            select(Pagamento).where(Pagamento.pedido_id == pedido.id)
+            select(Pagamento).where(
+                Pagamento.pedido_id == pedido.id,
+                filtro_organizacao(Pagamento.organizacao_id),
+            )
         ).scalar_one_or_none()
         if pagamento is None:
             raise NotFoundError("Pedido nao possui pagamento registrado.")
@@ -356,7 +388,11 @@ class PedidoService(BaseService):
         linhas = db.session.execute(
             select(Embarque, embarque_pedido.c.quantidade_atendida_kg)
             .join(embarque_pedido, embarque_pedido.c.embarque_id == Embarque.id)
-            .where(embarque_pedido.c.pedido_id == pedido.id)
+            .where(
+                embarque_pedido.c.pedido_id == pedido.id,
+                filtro_organizacao(embarque_pedido.c.organizacao_id),
+                filtro_organizacao(Embarque.organizacao_id),
+            )
         ).all()
         return [
             {**serialize_embarque(embarque), "quantidade_atendida_kg": float(str(quantidade))}

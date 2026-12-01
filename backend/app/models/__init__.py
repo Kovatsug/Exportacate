@@ -1,10 +1,11 @@
 """Models package - SQLAlchemy entities for Exportacate.
 
-Entities (11 total):
+Entities (11 de dominio + 7 de identidade/tenancy):
 - Fazenda
 - Pomar
 - LoteColheita
 - InspecaoQualidade
+- InspecaoAtribuicao
 - Embalagem
 - Embarque
 - ClienteImportador
@@ -12,6 +13,12 @@ Entities (11 total):
 - DocumentoExportacao
 - Pagamento
 - Funcionario
+- Organizacao
+- Usuario
+- Papel
+- UsuarioOrganizacao
+- UsuarioFazenda
+- Sessao
 """
 
 # Import base classes first (no db dependency)
@@ -24,6 +31,7 @@ from .embarque import Embarque
 from .enums import (
     CargoFuncionario,
     ResultadoInspecao,
+    StatusAtribuicao,
     StatusEmbarque,
     StatusPagamento,
     TipoDocumentoExportacao,
@@ -33,11 +41,19 @@ from .enums import (
 # Import entities (they use Base from .base)
 from .fazenda import Fazenda
 from .funcionario import Funcionario
+from .inspecao_atribuicao import InspecaoAtribuicao
 from .inspecao_qualidade import InspecaoQualidade
 from .lote_colheita import LoteColheita
+from .organizacao import Organizacao
 from .pagamento import Pagamento
+from .papel import Papel
 from .pedido import Pedido
 from .pomar import Pomar
+from .sessao import Sessao
+from .usuario import Usuario
+from .usuario_fazenda import UsuarioFazenda
+from .usuario_organizacao import UsuarioOrganizacao
+from .usuario_plataforma import UsuarioPlataforma
 
 # db will be imported from app when needed
 # from .. import db
@@ -50,6 +66,7 @@ __all__ = [
     "ResultadoInspecao",
     "StatusEmbarque",
     "StatusPagamento",
+    "StatusAtribuicao",
     "CargoFuncionario",
     "TipoEmbalagem",
     "TipoDocumentoExportacao",
@@ -61,6 +78,7 @@ __all__ = [
     "Pomar",
     "LoteColheita",
     "InspecaoQualidade",
+    "InspecaoAtribuicao",
     "Embalagem",
     "Embarque",
     "ClienteImportador",
@@ -68,4 +86,12 @@ __all__ = [
     "DocumentoExportacao",
     "Pagamento",
     "Funcionario",
+    # Identidade e tenancy
+    "Organizacao",
+    "Usuario",
+    "Papel",
+    "UsuarioOrganizacao",
+    "UsuarioFazenda",
+    "UsuarioPlataforma",
+    "Sessao",
 ]

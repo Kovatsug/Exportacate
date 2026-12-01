@@ -535,7 +535,7 @@ def test_rastreabilidade_da_embalagem(client, db):
     assert dados["embarque"]["id"] == embarque.id
 
 
-def test_servico_embalagem_dispara_regra_de_peso_divergente(db):
+def test_servico_embalagem_dispara_regra_de_peso_divergente(contexto_admin, db):
     """No dominio, peso divergente levanta `BusinessRuleError`."""
     session = db.session
     embarque = _embarque(session)

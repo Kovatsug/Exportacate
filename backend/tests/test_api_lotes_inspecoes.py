@@ -730,7 +730,7 @@ def test_obter_lote_da_inspecao(client, db):
     assert dados["id"] == lote.id
 
 
-def test_servico_lote_dispara_regra_de_variedade(db):
+def test_servico_lote_dispara_regra_de_variedade(contexto_admin, db):
     """No dominio, variedade divergente levanta `BusinessRuleError`."""
     pomar = criar_pomar(db.session, variedade="Hass")
 

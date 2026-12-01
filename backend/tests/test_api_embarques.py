@@ -490,7 +490,7 @@ def test_listar_embalagens_de_embarque_inexistente_retorna_404(client):
     assert resposta.get_json()["error"]["code"] == "NOT_FOUND"
 
 
-def test_servico_embarque_dispara_regra_de_cargo_do_responsavel(db):
+def test_servico_embarque_dispara_regra_de_cargo_do_responsavel(contexto_admin, db):
     """No dominio, responsavel sem cargo levanta `BusinessRuleError`."""
     inspetor = criar_funcionario(db.session, cargo=CargoFuncionario.INSPECTOR)
 

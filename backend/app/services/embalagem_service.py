@@ -25,6 +25,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app import db
+from app.auth.escopo import buscar_escopado, buscar_escopado_para_atualizar, filtro_organizacao
 from app.exceptions import (
     BusinessRuleError,
     ConflictError,
@@ -63,6 +64,9 @@ class EmbalagemService(BaseService):
     """Regras de negocio de embalagens e do vinculo lote <-> embalagem."""
 
     model = Embalagem
+
+    #: Embalagens sao dados de escopo organizacao.
+    escopo_fazenda = False
 
     # ------------------------------------------------------------------
     # Consultas
@@ -121,13 +125,16 @@ class EmbalagemService(BaseService):
         """Lotes vinculados com rastreabilidade (pomar, fazenda, inspecao)."""
         linhas = db.session.execute(
             select(lote_embalagem.c.lote_id, lote_embalagem.c.quantidade_kg)
-            .where(lote_embalagem.c.embalagem_id == embalagem_id)
+            .where(
+                lote_embalagem.c.embalagem_id == embalagem_id,
+                filtro_organizacao(lote_embalagem.c.organizacao_id),
+            )
             .order_by(lote_embalagem.c.lote_id)
         ).all()
 
         detalhes: list[dict[str, Any]] = []
         for lote_id, quantidade in linhas:
-            lote = db.session.get(LoteColheita, lote_id)
+            lote = buscar_escopado(LoteColheita, str(lote_id))
             if lote is None:  # pragma: no cover - integridade referencial
                 continue
             pomar = lote.pomar
@@ -163,7 +170,7 @@ class EmbalagemService(BaseService):
     def rastreabilidade(cls, embalagem_id: str) -> dict[str, Any]:
         """Dados completos de rastreabilidade (embalagem, lotes e embarque)."""
         embalagem = cls.get_or_404(embalagem_id, message="Embalagem nao encontrada.")
-        embarque = db.session.get(Embarque, embalagem.embarque_id)
+        embarque = buscar_escopado(Embarque, embalagem.embarque_id)
         return {
             "embalagem": embalagem,
             "lotes": cls.lotes_detalhe(embalagem.id),
@@ -176,7 +183,7 @@ class EmbalagemService(BaseService):
     @classmethod
     def criar(cls, payload: dict[str, Any]) -> tuple[Embalagem, dict[str, Any]]:
         """Cria uma embalagem e (opcionalmente) vincula lotes."""
-        embarque = db.session.get(Embarque, payload["embarque_id"])
+        embarque = buscar_escopado(Embarque, payload["embarque_id"])
         if embarque is None:
             raise NotFoundError(
                 "Embarque nao encontrado.",
@@ -188,6 +195,7 @@ class EmbalagemService(BaseService):
         cls._validar_quantidade_unidades(tipo, payload.get("quantidade_unidades"))
 
         embalagem = Embalagem(
+            organizacao_id=cls.organizacao_id(),
             embarque_id=embarque.id,
             tipo=tipo,
             peso_total_kg=Decimal("0.00"),
@@ -196,7 +204,11 @@ class EmbalagemService(BaseService):
         db.session.add(embalagem)
         db.session.flush()
 
-        for item in payload.get("lotes") or []:
+        # Ordem estavel de travamento: os lotes sao bloqueados em ordem de
+        # id, evitando deadlock entre duas operacoes que empacotam varios
+        # lotes ao mesmo tempo.
+        itens = sorted(payload.get("lotes") or [], key=lambda item: str(item["lote_id"]))
+        for item in itens:
             cls._vincular_lote(embalagem.id, item["lote_id"], item["quantidade_kg"])
 
         peso = peso_total_embalagem(embalagem.id)
@@ -258,7 +270,7 @@ class EmbalagemService(BaseService):
         """Remove o vinculo entre a embalagem e o lote e recalcula o peso."""
         embalagem = cls.get_or_404(embalagem_id, message="Embalagem nao encontrada.")
         cls._validar_embarque_em_preparacao(cls._embalagem_embarque(embalagem))
-        lote = db.session.get(LoteColheita, lote_id)
+        lote = buscar_escopado(LoteColheita, lote_id)
         if lote is None:
             raise NotFoundError("Lote nao encontrado.", details={"lote_id": "Lote inexistente."})
         if cls._quantidade_vinculada(embalagem.id, lote.id) is None:
@@ -282,8 +294,15 @@ class EmbalagemService(BaseService):
     # ------------------------------------------------------------------
     @classmethod
     def _vincular_lote(cls, embalagem_id: str, lote_id: str, quantidade: Decimal) -> None:
-        """Valida e grava (ou atualiza) o vinculo lote <-> embalagem."""
-        lote = db.session.get(LoteColheita, lote_id)
+        """Valida e grava (ou atualiza) o vinculo lote <-> embalagem.
+
+        A linha do lote e **bloqueada** (`SELECT ... FOR UPDATE`) antes de
+        calcular o saldo disponivel: sem o lock, duas requisicoes
+        simultaneas que embalassem o mesmo lote leriam a mesma soma
+        (quantidade ja embalada) e as duas passariam na validacao — o lote
+        seria embarcado com mais kg do que foi colhido.
+        """
+        lote = buscar_escopado_para_atualizar(LoteColheita, lote_id)
         if lote is None:
             raise NotFoundError("Lote nao encontrado.", details={"lote_id": "Lote inexistente."})
 
@@ -317,6 +336,7 @@ class EmbalagemService(BaseService):
             select(lote_embalagem.c.quantidade_kg).where(
                 lote_embalagem.c.embalagem_id == embalagem_id,
                 lote_embalagem.c.lote_id == lote.id,
+                filtro_organizacao(lote_embalagem.c.organizacao_id),
             )
         ).first()
         if existente is None:
@@ -324,6 +344,7 @@ class EmbalagemService(BaseService):
                 lote_embalagem.insert().values(
                     embalagem_id=embalagem_id,
                     lote_id=lote.id,
+                    organizacao_id=cls.organizacao_id(),
                     quantidade_kg=quantidade,
                 )
             )
@@ -345,6 +366,7 @@ class EmbalagemService(BaseService):
             select(lote_embalagem.c.quantidade_kg).where(
                 lote_embalagem.c.embalagem_id == embalagem_id,
                 lote_embalagem.c.lote_id == lote_id,
+                filtro_organizacao(lote_embalagem.c.organizacao_id),
             )
         ).first()
         if linha is None:
@@ -361,7 +383,7 @@ class EmbalagemService(BaseService):
     @classmethod
     def _embalagem_embarque(cls, embalagem: Embalagem) -> Embarque | None:
         """Embarque da embalagem (`None` quando o vinculo nao existe mais)."""
-        return db.session.get(Embarque, embalagem.embarque_id)
+        return buscar_escopado(Embarque, embalagem.embarque_id)
 
     @classmethod
     def _validar_embarque_em_preparacao(cls, embarque: Embarque | None) -> None:

@@ -11,10 +11,14 @@ from flask import Blueprint
 api_bp = Blueprint("api", __name__, url_prefix="/api")
 
 _BLUEPRINTS: tuple[tuple[str, str], ...] = (
+    ("auth", "auth"),
+    ("usuarios", "usuarios"),
+    ("organizacoes", "organizacoes"),
     ("fazendas", "fazendas"),
     ("pomares", "pomares"),
     ("lotes", "lotes"),
     ("inspecoes", "inspecoes"),
+    ("atribuicoes", "atribuicoes"),
     ("embalagens", "embalagens"),
     ("embarques", "embarques"),
     ("clientes", "clientes"),

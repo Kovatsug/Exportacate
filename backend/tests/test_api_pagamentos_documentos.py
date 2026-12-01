@@ -503,7 +503,7 @@ def test_excluir_pagamento_ja_quitado_retorna_409(client, db):
     assert resposta.get_json()["error"]["code"] == "CONFLICT"
 
 
-def test_servico_pagamento_dispara_regra_de_data_pagamento(db):
+def test_servico_pagamento_dispara_regra_de_data_pagamento(contexto_admin, db):
     """No dominio, PAGO sem `data_pagamento` levanta `ValidationError`."""
     pedido = _pedido_de_1000_kg(db.session)
 

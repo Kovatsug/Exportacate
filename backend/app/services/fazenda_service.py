@@ -10,6 +10,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import InstrumentedAttribute
 
 from app import db
+from app.auth.escopo import filtro_organizacao
 from app.exceptions import ConflictError
 from app.models import Fazenda, LoteColheita, Pomar
 from app.schemas.validation import get_str, reject_unknown
@@ -35,6 +36,9 @@ class FazendaService(BaseService):
 
     model = Fazenda
 
+    #: Escopo mais restrito: o usuario so enxerga as fazendas vinculadas.
+    escopo_fazenda = True
+
     # ------------------------------------------------------------------
     # Consultas
     # ------------------------------------------------------------------
@@ -50,7 +54,7 @@ class FazendaService(BaseService):
         order: str | None = None,
     ) -> tuple[list[Fazenda], dict[str, int]]:
         """Lista fazendas com filtros, ordenacao e paginacao."""
-        consulta = select(Fazenda)
+        consulta = cls.base_query()
         if q:
             termo = f"%{q.strip()}%"
             consulta = consulta.where(
@@ -77,7 +81,10 @@ class FazendaService(BaseService):
         contagem_pomares = dict(
             db.session.execute(
                 select(Pomar.fazenda_id, func.count())
-                .where(Pomar.fazenda_id.in_(fazenda_ids))
+                .where(
+                    Pomar.fazenda_id.in_(fazenda_ids),
+                    filtro_organizacao(Pomar.organizacao_id),
+                )
                 .group_by(Pomar.fazenda_id)
             ).all()
         )
@@ -85,7 +92,11 @@ class FazendaService(BaseService):
             db.session.execute(
                 select(Pomar.fazenda_id, func.count(LoteColheita.id))
                 .join(LoteColheita, LoteColheita.pomar_id == Pomar.id)
-                .where(Pomar.fazenda_id.in_(fazenda_ids))
+                .where(
+                    Pomar.fazenda_id.in_(fazenda_ids),
+                    filtro_organizacao(Pomar.organizacao_id),
+                    filtro_organizacao(LoteColheita.organizacao_id),
+                )
                 .group_by(Pomar.fazenda_id)
             ).all()
         )
@@ -102,7 +113,10 @@ class FazendaService(BaseService):
     # ------------------------------------------------------------------
     @classmethod
     def _garantir_nome_unico(cls, nome: str, *, excluir_id: str | None = None) -> None:
-        consulta = select(Fazenda.id).where(Fazenda.nome == nome)
+        consulta = select(Fazenda.id).where(
+            Fazenda.nome == nome,
+            Fazenda.organizacao_id == cls.organizacao_id(),
+        )
         if excluir_id is not None:
             consulta = consulta.where(Fazenda.id != excluir_id)
         if db.session.execute(consulta.limit(1)).first() is not None:
@@ -118,6 +132,7 @@ class FazendaService(BaseService):
         cls._garantir_nome_unico(nome)
 
         fazenda = Fazenda(
+            organizacao_id=cls.organizacao_id(),
             nome=nome,
             localizacao=localizacao,
             produtor_responsavel=produtor,
@@ -151,7 +166,12 @@ class FazendaService(BaseService):
         """Exclui uma fazenda sem pomares vinculados."""
         fazenda = cls.obter(entity_id)
         pomares = db.session.execute(
-            select(func.count()).select_from(Pomar).where(Pomar.fazenda_id == fazenda.id)
+            select(func.count())
+            .select_from(Pomar)
+            .where(
+                Pomar.fazenda_id == fazenda.id,
+                filtro_organizacao(Pomar.organizacao_id),
+            )
         ).scalar_one()
         if pomares:
             raise ConflictError("Fazenda possui pomares vinculados e nao pode ser excluida.")
@@ -166,11 +186,23 @@ class FazendaService(BaseService):
         """Producao consolidada da fazenda, calculada sobre os dados do banco."""
         fazenda = cls.obter(entity_id)
         pomares = (
-            db.session.execute(select(Pomar).where(Pomar.fazenda_id == fazenda.id)).scalars().all()
+            db.session.execute(
+                select(Pomar).where(
+                    Pomar.fazenda_id == fazenda.id,
+                    filtro_organizacao(Pomar.organizacao_id),
+                )
+            )
+            .scalars()
+            .all()
         )
         pomar_ids = [pomar.id for pomar in pomares]
         lotes = (
-            db.session.execute(select(LoteColheita).where(LoteColheita.pomar_id.in_(pomar_ids)))
+            db.session.execute(
+                select(LoteColheita).where(
+                    LoteColheita.pomar_id.in_(pomar_ids),
+                    filtro_organizacao(LoteColheita.organizacao_id),
+                )
+            )
             .scalars()
             .all()
             if pomar_ids

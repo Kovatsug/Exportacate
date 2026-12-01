@@ -7,6 +7,7 @@ from typing import Any, cast
 from sqlalchemy import func, select
 
 from app import db
+from app.auth.escopo import buscar_escopado, filtro_organizacao
 from app.exceptions import ConflictError, NotFoundError, ValidationError
 from app.models import DocumentoExportacao, Embarque
 from app.models.enums import StatusEmbarque, TipoDocumentoExportacao
@@ -37,12 +38,17 @@ class DocumentoService(BaseService):
 
     model = DocumentoExportacao
 
+    #: Documentos sao dados de escopo organizacao.
+    escopo_fazenda = False
+
     @classmethod
     def _numero_em_uso(
         cls, tipo: TipoDocumentoExportacao, numero: str, ignorar_id: str | None = None
     ) -> bool:
         consulta = select(DocumentoExportacao.id).where(
-            DocumentoExportacao.tipo == tipo, DocumentoExportacao.numero == numero
+            DocumentoExportacao.tipo == tipo,
+            DocumentoExportacao.numero == numero,
+            DocumentoExportacao.organizacao_id == cls.organizacao_id(),
         )
         if ignorar_id:
             consulta = consulta.where(DocumentoExportacao.id != ignorar_id)
@@ -73,7 +79,7 @@ class DocumentoService(BaseService):
         sort: str | None = None,
         order: str | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-        consulta = select(DocumentoExportacao)
+        consulta = cls.base_query()
 
         if embarque_id:
             consulta = consulta.where(DocumentoExportacao.embarque_id == embarque_id.strip())
@@ -106,7 +112,7 @@ class DocumentoService(BaseService):
     def criar(cls, dados: dict[str, Any]) -> dict[str, Any]:
         reject_unknown(dados, CAMPOS)
         embarque_id = get_str(dados, "embarque_id", max_length=36)
-        embarque = db.session.get(Embarque, embarque_id)
+        embarque = buscar_escopado(Embarque, embarque_id)
         if embarque is None:
             raise NotFoundError("Embarque nao encontrado.", details={"embarque_id": "Inexistente."})
         cls._validar_embarque_em_preparacao(embarque)
@@ -128,6 +134,7 @@ class DocumentoService(BaseService):
             )
 
         documento = DocumentoExportacao(
+            organizacao_id=cls.organizacao_id(),
             embarque_id=embarque.id,
             tipo=tipo,
             numero=numero,
@@ -144,13 +151,13 @@ class DocumentoService(BaseService):
         reject_unknown(dados, CAMPOS)
         documento = cls.get_or_404(documento_id, message="Documento nao encontrado.")
 
-        embarque_atual = db.session.get(Embarque, documento.embarque_id)
+        embarque_atual = buscar_escopado(Embarque, documento.embarque_id)
         if embarque_atual is not None:
             cls._validar_embarque_em_preparacao(embarque_atual)
 
         if "embarque_id" in dados:
             embarque_id = get_str(dados, "embarque_id", max_length=36)
-            embarque = db.session.get(Embarque, embarque_id)
+            embarque = buscar_escopado(Embarque, embarque_id)
             if embarque is None:
                 raise NotFoundError(
                     "Embarque nao encontrado.", details={"embarque_id": "Inexistente."}
@@ -195,7 +202,7 @@ class DocumentoService(BaseService):
     def excluir(cls, documento_id: str) -> None:
         """Exclui um documento (bloqueado depois que o embarque saiu)."""
         documento = cls.get_or_404(documento_id, message="Documento nao encontrado.")
-        embarque = db.session.get(Embarque, documento.embarque_id)
+        embarque = buscar_escopado(Embarque, documento.embarque_id)
         if embarque is not None:
             cls._validar_embarque_em_preparacao(embarque)
         db.session.delete(documento)
@@ -206,7 +213,7 @@ class DocumentoService(BaseService):
         from app.serializers import serialize_embarque
 
         documento = cls.get_or_404(documento_id, message="Documento nao encontrado.")
-        embarque = db.session.get(Embarque, documento.embarque_id)
+        embarque = buscar_escopado(Embarque, documento.embarque_id)
         if embarque is None:
             raise NotFoundError("Embarque nao encontrado.")
         return serialize_embarque(embarque)
@@ -215,8 +222,8 @@ class DocumentoService(BaseService):
     def contar_por_embarque(cls) -> dict[str, int]:
         return dict(
             db.session.execute(
-                select(DocumentoExportacao.embarque_id, func.count()).group_by(
-                    DocumentoExportacao.embarque_id
-                )
+                select(DocumentoExportacao.embarque_id, func.count())
+                .where(filtro_organizacao(DocumentoExportacao.organizacao_id))
+                .group_by(DocumentoExportacao.embarque_id)
             ).all()
         )

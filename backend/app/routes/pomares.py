@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, request
 
+from app.auth.decorators import requer_permissao
 from app.routes.helpers import criado, json_body, ok, sem_conteudo
 from app.serializers import serialize_lote, serialize_pomar
 from app.services.lote_service import LoteService
@@ -14,6 +15,7 @@ bp = Blueprint("pomares", __name__, url_prefix="/pomares")
 
 
 @bp.get("")
+@requer_permissao("pomares:ler")
 def listar():
     """Lista paginada de pomares."""
     page, per_page = parse_pagination(request.args)
@@ -32,6 +34,7 @@ def listar():
 
 
 @bp.post("")
+@requer_permissao("pomares:gerenciar")
 def criar():
     """Cria um pomar."""
     pomar = PomarService.criar(json_body())
@@ -40,6 +43,7 @@ def criar():
 
 
 @bp.get("/<pomar_id>")
+@requer_permissao("pomares:ler")
 def obter(pomar_id: str):
     """Detalhe de um pomar."""
     pomar = PomarService.obter(pomar_id)
@@ -48,6 +52,7 @@ def obter(pomar_id: str):
 
 
 @bp.put("/<pomar_id>")
+@requer_permissao("pomares:gerenciar")
 def atualizar(pomar_id: str):
     """Atualiza um pomar."""
     pomar = PomarService.atualizar(pomar_id, json_body())
@@ -56,6 +61,7 @@ def atualizar(pomar_id: str):
 
 
 @bp.delete("/<pomar_id>")
+@requer_permissao("pomares:gerenciar")
 def excluir(pomar_id: str):
     """Exclui um pomar."""
     PomarService.excluir(pomar_id)
@@ -63,6 +69,7 @@ def excluir(pomar_id: str):
 
 
 @bp.get("/<pomar_id>/lotes")
+@requer_permissao("lotes:ler")
 def listar_lotes(pomar_id: str):
     """Lotes de colheita do pomar."""
     PomarService.obter(pomar_id)

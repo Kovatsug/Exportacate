@@ -9,6 +9,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import InstrumentedAttribute
 
 from app import db
+from app.auth.escopo import filtro_organizacao
 from app.exceptions import BusinessRuleError, ConflictError, ValidationError
 from app.models import Embarque, Funcionario, InspecaoQualidade
 from app.models.enums import CargoFuncionario
@@ -43,6 +44,9 @@ class FuncionarioService(BaseService):
 
     model = Funcionario
 
+    #: Funcionarios sao dados de escopo organizacao.
+    escopo_fazenda = False
+
     @classmethod
     def _contadores(cls, funcionario_ids: Sequence[str]) -> dict[str, dict[str, int]]:
         if not funcionario_ids:
@@ -50,14 +54,20 @@ class FuncionarioService(BaseService):
         inspecoes = dict(
             db.session.execute(
                 select(InspecaoQualidade.inspetor_id, func.count())
-                .where(InspecaoQualidade.inspetor_id.in_(funcionario_ids))
+                .where(
+                    InspecaoQualidade.inspetor_id.in_(funcionario_ids),
+                    filtro_organizacao(InspecaoQualidade.organizacao_id),
+                )
                 .group_by(InspecaoQualidade.inspetor_id)
             ).all()
         )
         embarques = dict(
             db.session.execute(
                 select(Embarque.responsavel_id, func.count())
-                .where(Embarque.responsavel_id.in_(funcionario_ids))
+                .where(
+                    Embarque.responsavel_id.in_(funcionario_ids),
+                    filtro_organizacao(Embarque.organizacao_id),
+                )
                 .group_by(Embarque.responsavel_id)
             ).all()
         )
@@ -73,7 +83,10 @@ class FuncionarioService(BaseService):
     def _email_em_uso(cls, email: str | None, ignorar_id: str | None = None) -> bool:
         if not email:
             return False
-        consulta = select(Funcionario.id).where(Funcionario.email == email)
+        consulta = select(Funcionario.id).where(
+            Funcionario.email == email,
+            Funcionario.organizacao_id == cls.organizacao_id(),
+        )
         if ignorar_id:
             consulta = consulta.where(Funcionario.id != ignorar_id)
         return db.session.execute(consulta).first() is not None
@@ -89,7 +102,7 @@ class FuncionarioService(BaseService):
         sort: str | None = None,
         order: str | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-        consulta = select(Funcionario)
+        consulta = cls.base_query()
 
         if cargo:
             consulta = consulta.where(
@@ -144,6 +157,7 @@ class FuncionarioService(BaseService):
             )
 
         funcionario = Funcionario(
+            organizacao_id=cls.organizacao_id(),
             nome=nome,
             cargo=cargo,
             email=email,
@@ -192,7 +206,10 @@ class FuncionarioService(BaseService):
             inspecoes = db.session.execute(
                 select(func.count())
                 .select_from(InspecaoQualidade)
-                .where(InspecaoQualidade.inspetor_id == funcionario.id)
+                .where(
+                    InspecaoQualidade.inspetor_id == funcionario.id,
+                    filtro_organizacao(InspecaoQualidade.organizacao_id),
+                )
             ).scalar_one()
             if inspecoes:
                 raise BusinessRuleError(
@@ -203,7 +220,10 @@ class FuncionarioService(BaseService):
             embarques = db.session.execute(
                 select(func.count())
                 .select_from(Embarque)
-                .where(Embarque.responsavel_id == funcionario.id)
+                .where(
+                    Embarque.responsavel_id == funcionario.id,
+                    filtro_organizacao(Embarque.organizacao_id),
+                )
             ).scalar_one()
             if embarques:
                 raise BusinessRuleError(
@@ -217,7 +237,10 @@ class FuncionarioService(BaseService):
         inspecoes = db.session.execute(
             select(func.count())
             .select_from(InspecaoQualidade)
-            .where(InspecaoQualidade.inspetor_id == funcionario.id)
+            .where(
+                InspecaoQualidade.inspetor_id == funcionario.id,
+                filtro_organizacao(InspecaoQualidade.organizacao_id),
+            )
         ).scalar_one()
         if inspecoes:
             raise ConflictError(
@@ -227,7 +250,10 @@ class FuncionarioService(BaseService):
         embarques = db.session.execute(
             select(func.count())
             .select_from(Embarque)
-            .where(Embarque.responsavel_id == funcionario.id)
+            .where(
+                Embarque.responsavel_id == funcionario.id,
+                filtro_organizacao(Embarque.organizacao_id),
+            )
         ).scalar_one()
         if embarques:
             raise ConflictError(
@@ -245,7 +271,10 @@ class FuncionarioService(BaseService):
         inspecoes = (
             db.session.execute(
                 select(InspecaoQualidade)
-                .where(InspecaoQualidade.inspetor_id == funcionario.id)
+                .where(
+                    InspecaoQualidade.inspetor_id == funcionario.id,
+                    filtro_organizacao(InspecaoQualidade.organizacao_id),
+                )
                 .order_by(InspecaoQualidade.data_inspecao.desc())
             )
             .scalars()
@@ -263,7 +292,10 @@ class FuncionarioService(BaseService):
         embarques = (
             db.session.execute(
                 select(Embarque)
-                .where(Embarque.responsavel_id == funcionario.id)
+                .where(
+                    Embarque.responsavel_id == funcionario.id,
+                    filtro_organizacao(Embarque.organizacao_id),
+                )
                 .order_by(Embarque.data_saida.desc())
             )
             .scalars()

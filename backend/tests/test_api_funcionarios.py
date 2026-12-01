@@ -302,7 +302,7 @@ def test_inspecoes_de_funcionario_inexistente_retorna_404(client):
     assert resposta.get_json()["error"]["code"] == "NOT_FOUND"
 
 
-def test_servico_funcionario_dispara_regra_de_mudanca_de_cargo(db):
+def test_servico_funcionario_dispara_regra_de_mudanca_de_cargo(contexto_admin, db):
     """No dominio, mudanca de cargo com historico levanta `BusinessRuleError`."""
     session = db.session
     inspetor = criar_funcionario(session, cargo=CargoFuncionario.INSPECTOR)

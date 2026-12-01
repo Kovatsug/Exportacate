@@ -557,7 +557,7 @@ def test_embarques_do_pedido(client, db):
     assert corpo["data"][0]["quantidade_atendida_kg"] == 200.0
 
 
-def test_servico_pedido_dispara_regra_de_prazo(db):
+def test_servico_pedido_dispara_regra_de_prazo(contexto_admin, db):
     """No dominio, prazo no passado levanta `BusinessRuleError`."""
     cliente = criar_cliente(db.session)
 

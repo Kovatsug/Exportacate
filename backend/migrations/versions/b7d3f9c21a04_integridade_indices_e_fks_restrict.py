@@ -191,8 +191,54 @@ def downgrade() -> None:
 # --------------------------------------------------------------------------
 # Reconstrucao das tabelas de associacao (necessaria no SQLite)
 # --------------------------------------------------------------------------
+def _liberar_indice(tabela: str, nome: str) -> None:
+    """Libera o nome de uma constraint `UNIQUE` (necessario no PostgreSQL).
+
+    No PostgreSQL, os nomes de **indice** — e, portanto, os das constraints
+    `UNIQUE` — sao unicos por *schema*. O `CREATE TABLE <tabela>_novo` falha
+    com `DuplicateTable` quando a tabela antiga (que sera descartada logo em
+    seguida) ja tem um indice com o mesmo nome. A constraint e dropada (o
+    indice que a sustenta vai junto); no SQLite os nomes sao livres (por
+    tabela) e nada precisa ser liberado.
+    """
+    if op.get_bind().dialect.name != "postgresql":
+        return
+    op.execute(sa.text(f'ALTER TABLE "{tabela}" DROP CONSTRAINT IF EXISTS "{nome}"'))
+
+
+def _renomear_indice_pk(tabela: str) -> None:
+    """Renomeia a chave primaria para `<tabela>_pkey` (PostgreSQL).
+
+    O `RENAME TABLE` do PostgreSQL nao renomeia constraints nem indices: sem
+    isto, a chave primaria ficaria com o nome da tabela temporaria
+    (`<tabela>_novo_pkey`). O nome real e consultado em `pg_constraint`
+    porque o PostgreSQL pode ter acrescido um sufixo numerico (o nome
+    `<tabela>_pkey` da tabela antiga ainda estava em uso no momento do
+    `CREATE TABLE`).
+    """
+    if op.get_bind().dialect.name != "postgresql":
+        return
+    nome = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT c.conname FROM pg_constraint c "
+                "JOIN pg_class t ON t.oid = c.conrelid "
+                "JOIN pg_namespace n ON n.oid = t.relnamespace "
+                "WHERE n.nspname = current_schema() AND t.relname = :tabela "
+                "AND c.contype = 'p'"
+            ),
+            {"tabela": tabela},
+        )
+        .scalar()
+    )
+    if nome and nome != f"{tabela}_pkey":
+        op.execute(sa.text(f'ALTER TABLE "{tabela}" RENAME CONSTRAINT "{nome}" TO "{tabela}_pkey"'))
+
+
 def _recriar_lote_embalagem(*, ondelete: str, com_check: bool) -> None:
     """Recria `lote_embalagem` preservando os dados e ajustando as FKs."""
+    _liberar_indice("lote_embalagem", "uq_lote_embalagem")
     op.create_table(
         "lote_embalagem_novo",
         sa.Column("lote_id", sa.String(length=36), nullable=False),
@@ -234,10 +280,12 @@ def _recriar_lote_embalagem(*, ondelete: str, com_check: bool) -> None:
     )
     op.drop_table("lote_embalagem")
     op.rename_table("lote_embalagem_novo", "lote_embalagem")
+    _renomear_indice_pk("lote_embalagem")
 
 
 def _recriar_embarque_pedido(*, ondelete: str, com_check: bool) -> None:
     """Recria `embarque_pedido` preservando os dados e ajustando as FKs."""
+    _liberar_indice("embarque_pedido", "uq_embarque_pedido")
     op.create_table(
         "embarque_pedido_novo",
         sa.Column("embarque_id", sa.String(length=36), nullable=False),
@@ -279,3 +327,4 @@ def _recriar_embarque_pedido(*, ondelete: str, com_check: bool) -> None:
     )
     op.drop_table("embarque_pedido")
     op.rename_table("embarque_pedido_novo", "embarque_pedido")
+    _renomear_indice_pk("embarque_pedido")
